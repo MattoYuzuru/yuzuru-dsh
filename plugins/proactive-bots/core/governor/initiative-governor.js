@@ -258,10 +258,32 @@ export class FleetAttentionState {
     this._syncCurrentDaySpend(day);
   }
 
-  recordPing(botId, { level = 'I3', costPts = 1, now = this.clock() } = {}) {
+  recordPing(botId, { level = 'I3', costPts = 1, now = this.clock(), receipt = null } = {}) {
     const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
     this.prune(nowMs);
-    this.pingLog.push({ botId, level, costPts, timestampMs: nowMs });
+    this.pingLog.push({ botId, level, costPts, timestampMs: nowMs, ...(receipt ? { receipt } : {}) });
+  }
+
+  // Replay only recent attention costs. Calling recordPing with a historical
+  // clock would roll the active spend day backwards across midnight.
+  restoreReceipts(rows, now = this.clock()) {
+    this.prune(now);
+    for (const { botId, timestampMs, receipt, topic } of rows) {
+      if (!receipt || this.pingLog.some(p => p.receipt === receipt)) continue;
+      this.pingLog.push({ botId, timestampMs, receipt, level: 'I3', costPts: 1 });
+      const key = `${botId}:${topic}`;
+      this.recentTopics.set(key, [...(this.recentTopics.get(key) ?? []), timestampMs]);
+    }
+    this.pingLog.sort((a, b) => a.timestampMs - b.timestampMs);
+  }
+
+  forgetReceipts(rows) {
+    const receipts = new Set(rows.map(r => r.receipt));
+    const topics = new Set(rows.map(r => r.topic));
+    this.pingLog = this.pingLog.filter(p => !receipts.has(p.receipt));
+    for (const map of [this.dedupeCache, this.dismissedTopics, this.recentTopics]) {
+      for (const key of map.keys()) if (topics.has(key.slice(key.lastIndexOf(':') + 1))) map.delete(key);
+    }
   }
 
   recordDeliveryState(botId, dedupeKey, stateHash, topicKey = null, now = this.clock()) {

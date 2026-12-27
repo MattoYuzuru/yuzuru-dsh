@@ -1,3 +1,5 @@
+import { recentTurns } from '../shared/chat-reply.js';
+import { prepareSurfaceMessage } from '../surfaces/protocol.js';
 /**
  * Repository interface + fast `MemoryProactiveRepository` with FIFO write
  * serialization and strict optimistic-concurrency (CAS `revision`) checks.
@@ -13,6 +15,7 @@ import {
   validateCrossBotMemoryGrant,
   validateDeliveryEnvelope,
   validateFleetSettings,
+  patchFleetSettings,
   validateLifeGraphEdge,
   validateLifeGraphEntity,
   validateMissionRecord,
@@ -137,11 +140,7 @@ export class MemoryProactiveRepository extends ProactiveRepository {
           actualRevision: this.settings.revision,
         });
       }
-      const next = validateFleetSettings(
-        { ...this.settings, ...patch, revision: (this.settings.revision ?? 0) + 1 },
-        this.settings,
-        { now: this.clock() },
-      );
+      const next = patchFleetSettings(this.settings, patch, { now: this.clock() });
       this.settings = next;
       return structuredClone(next);
     });
@@ -217,6 +216,8 @@ export class MemoryProactiveRepository extends ProactiveRepository {
         const nextRev = existing ? existing.revision + 1 : (manifest.revision ?? 1);
         const validated = validateBotManifest({
           ...manifest,
+          // Only the owner's atomic patch can change this. Ignore copies, imports and stale saves.
+          ownMemoryGrant: existing?.ownMemoryGrant,
           revision: nextRev,
           createdAt: existing?.createdAt ?? manifest.createdAt,
           updatedAt: this.clock().toISOString(),
@@ -604,6 +605,7 @@ export class MemoryProactiveRepository extends ProactiveRepository {
   }
 
   async appendChatMessage(message) {
+    message = prepareSurfaceMessage(message);
     const botId = String(message?.botId || this._resolveFallbackBotId()).trim();
     return this.queue.enqueue(`chat/${botId}`, async () => {
       const nowIso = this.clock().toISOString();
@@ -635,9 +637,9 @@ export class MemoryProactiveRepository extends ProactiveRepository {
     });
   }
 
-  async listChatMessages(botId, { limit = 120 } = {}) {
+  async listChatMessages(botId, { limit = 120, contextChannel } = {}) {
     const list = this.chatMessages.get(botId) ?? [];
-    return structuredClone(list.slice(-Math.max(1, Math.min(400, Number(limit) || 120))));
+    return recentTurns(list, limit, contextChannel);
   }
 
   async saveCallRecord(record) {

@@ -19,15 +19,24 @@ export class ProactiveEventBus {
 
   publish(type, payload = {}) {
     this._seq += 1;
+    const eventType = String(type);
+    // Audio is meaningful only on the current playback timeline. Retaining
+    // PCM for sync also displaces durable events. Visual turns can refer to
+    // the selected window and must never be replayed after reconnect.
+    const isEphemeralTts = eventType === 'call.tts.chunk';
     const frame = {
       id: this._seq,
-      type: String(type),
-      payload: payload && typeof payload === 'object' ? structuredClone(payload) : { value: payload },
+      type: eventType,
+      payload: isEphemeralTts
+        ? (payload && typeof payload === 'object' ? { ...payload } : { value: payload })
+        : (payload && typeof payload === 'object' ? structuredClone(payload) : { value: payload }),
       timestamp: new Date().toISOString(),
     };
-    this._history.push(frame);
-    if (this._history.length > this.maxHistory) {
-      this._history.shift();
+    const ephemeral = isEphemeralTts ||
+      (frame.type.startsWith('call.') && frame.payload.visual === true);
+    if (!ephemeral) {
+      this._history.push(frame);
+      if (this._history.length > this.maxHistory) this._history.shift();
     }
 
     for (const fn of [...this._listeners]) {

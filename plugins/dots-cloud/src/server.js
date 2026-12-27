@@ -11,8 +11,11 @@
  */
 
 import http from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import { RequestAuthenticator } from './auth.js'
 import { BridgeHub } from './bridge-hub.js'
+import { createBrowserReader } from './browser-read.js'
+import { createCloudAdapter } from './cloud-adapter.js'
 import { CloudRunner } from './cloud-runner.js'
 import { CloudLlmClient } from './llm-client.js'
 import { SteelBrowserClient } from './steel-client.js'
@@ -27,18 +30,21 @@ function readRawBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
-    req.on('data', (chunk) => {
+    const onData = chunk => {
       total += chunk.length
       if (total > maxBytes) {
-        req.destroy()
+        req.off('data', onData)
+        if (maxBytes === MAX_BODY_BYTES) req.destroy()
+        else req.resume()
         const err = new Error('Payload too large')
         err.statusCode = 413
         reject(err)
         return
       }
       chunks.push(chunk)
-    })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    }
+    req.on('data', onData)
+    req.on('end', () => { if (total <= maxBytes) resolve(Buffer.concat(chunks).toString('utf8')) })
     req.on('error', reject)
   })
 }
@@ -64,6 +70,8 @@ export function createDotsCloudServer(opts = {}) {
   if (!opts.vault && opts.vaultOptions) {
     vault.load(opts.vaultOptions)
   }
+  vault.redactor.registerSecret(opts.hmacSecret)
+  vault.redactor.registerSecret(opts.authToken)
 
   const store = opts.store || new CloudStore(opts.dbPath || ':memory:')
   const nodeId = config?.server?.nodeId || 'cloud'
@@ -84,9 +92,10 @@ export function createDotsCloudServer(opts = {}) {
     redactor: vault.redactor,
   })
 
+  const remoteEnabled = config.telegramRemote?.enabled === true
   const telegramClient = opts.telegramClient !== undefined
     ? opts.telegramClient
-    : (config?.telegram?.mcpUrl || config?.telegram?.mode === 'mac_bridge'
+    : (!remoteEnabled && (config?.telegram?.mcpUrl || config?.telegram?.mode === 'mac_bridge')
         ? new TelegramMcpClient({
             mode: config?.telegram?.mode || 'auto',
             mcpUrl: config?.telegram?.mcpUrl || null,
@@ -133,12 +142,113 @@ export function createDotsCloudServer(opts = {}) {
     nowFn,
   })
 
+  let telegramRemote = null
+  let pollerLock = null
+  const remoteStatus = { enabled: remoteEnabled, running: false }
+  async function startRemote() {
+    if (!remoteEnabled || closed || telegramRemote) return
+    // Failures before creating TelegramRemote must also be visible on a
+    // sealed deployment. Only constants declared below may enter this sink.
+    const started = Date.now()
+    const unavailable = code => {
+      remoteStatus.error = code
+      try {
+        opts.telegramRemoteOverrides?.onDelivery?.({
+          stage: 'start', outcome: 'stopped', code, ms: Math.max(0, Date.now() - started), attempt: 1,
+        })
+      } catch { /* a faulty observer cannot start another poller */ }
+    }
+    const owner = config.telegramRemote.ownerId
+    const ownerId = typeof owner === 'string' || Number.isSafeInteger(owner) ? String(owner) : ''
+    const token = vault.get('telegram_bot_token')
+    if (!/^[1-9]\d{0,15}$/.test(ownerId) || !Number.isSafeInteger(Number(ownerId))) {
+      return unavailable('owner_id_required')
+    }
+    if (typeof token !== 'string' || !/^[1-9]\d{3,15}:[A-Za-z0-9_-]{30,128}$/.test(token)) {
+      return unavailable('bot_token_required')
+    }
+    if (!Array.isArray(config.telegramRemote.routeIds) || !config.telegramRemote.routeIds.length) {
+      return unavailable('route_ids_required')
+    }
+    const key = `telegram_remote:${token.split(':')[0]}`
+    try {
+      const { TelegramRemote } = await import('./remote-shared/telegram.js')
+      if (closed) return
+      // Separate file, no user data. The OS releases the SQLite lock even if
+      // this process dies. A rolling deployment must not create two pollers
+      // against the same cloud state before Telegram can report a conflict.
+      if (store.dbPath && store.dbPath !== ':memory:') {
+        pollerLock = new DatabaseSync(store.dbPath + '.telegram.lock')
+        try { pollerLock.exec('BEGIN EXCLUSIVE') }
+        catch {
+          pollerLock.close()
+          pollerLock = null
+          return unavailable('conflict')
+        }
+      }
+      const adapter = createCloudAdapter({ store, runner, llmClient, vault, config,
+        readBrowser: steelClient?.readPublicText ? readBrowser : undefined })
+      const tasks = config.telegramRemote.tasks?.enabled === true
+        ? (await import('./telegram-tasks.js')).createTelegramTasks : null
+      let createReadback
+      if (config.telegramRemote.readback?.enabled === true) {
+        const { localReadback } = await import('./cloud-readback.js')
+        const synthesize = await localReadback(config.telegramRemote.readback)
+        if (synthesize) {
+          const { telegramReadback } = await import('./telegram-readback.js')
+          createReadback = controls => telegramReadback({ ...controls, synthesize })
+        }
+      }
+      if (closed) return
+      telegramRemote = new TelegramRemote({
+        createReadback,
+        nowFn,
+        createTasks: tasks && (controls => tasks({ config, store, runner, llmClient, adapter, token, nowFn, ...controls })),
+        speechTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 125_000 : 50_000,
+        taskTimeoutMs: config.telegramRemote.localSpeech?.enabled ? 220_000 : 180_000,
+        ...opts.telegramRemoteOverrides,
+        token, ownerId, mode: 'cloud',
+        scrub: text => vault.redactor.redactString(text),
+        adapter,
+        state: {
+          read: () => store.getKv(key),
+          write: value => store.setKv(key, value, nowFn()),
+        },
+      })
+      await telegramRemote.start()
+    } catch {
+      await telegramRemote?.dispose().catch(() => {})
+      telegramRemote = null
+      pollerLock?.close()
+      pollerLock = null
+      unavailable('remote_start_failed')
+    }
+  }
+
   const authenticator = opts.authenticator || new RequestAuthenticator({
     getBearerToken: () => opts.authToken ?? vault.get('dsh_dots_auth_token'),
     getHmacSecret: () => opts.hmacSecret ?? vault.get('dsh_dots_hmac_secret'),
     getEd25519PublicKey: () => opts.ed25519PublicKey ?? vault.get('dsh_dots_bridge_pubkey'),
     nowFn,
   })
+  const readBrowser = createBrowserReader({ store, runner, steelClient, redactor: vault.redactor })
+
+  let browserSessions
+  async function handleBrowserSession(rawBody, signal) {
+    if (closed || runner.atc.isStopped()) return { status: 403, body: { ok: false, error: 'browser_denied' } }
+    try {
+      browserSessions ??= import('./browser-sessions.js')
+        .then(({ createBrowserSessions }) => createBrowserSessions({ store, runner, redactor: vault.redactor, env: process.env }))
+      const handler = await browserSessions
+      if (!closed && !signal.aborted && !runner.atc.isStopped()) {
+        const result = await handler({ rawBody, signal })
+        if (!closed && !signal.aborted && !runner.atc.isStopped()) return result
+      }
+      return { status: 403, body: { ok: false, error: 'browser_denied' } }
+    } catch {
+      return { status: 503, body: { ok: false, error: 'browser_session_unavailable' } }
+    }
+  }
 
   const activeSockets = new Set()
   const authFailures = new Map()
@@ -192,12 +302,15 @@ export function createDotsCloudServer(opts = {}) {
       }
 
       const needsBody = method === 'POST' || method === 'PUT' || method === 'PATCH'
+      const browserRead = method === 'POST' && pathname === '/v1/browser/read'
+      const browserSession = method === 'POST' && pathname === '/v1/browser/session'
+      const bodyLimit = browserRead || browserSession ? 8192 : MAX_BODY_BYTES
       const hasSignatureHeader = Boolean(req.headers['x-dots-signature'])
       let rawBody = ''
       let bodyRead = false
       // For bearer/no-credential requests verify headers before buffering a body.
       if (needsBody && hasSignatureHeader) {
-        rawBody = await readRawBody(req)
+        rawBody = await readRawBody(req, bodyLimit)
         bodyRead = true
       }
 
@@ -210,8 +323,23 @@ export function createDotsCloudServer(opts = {}) {
       }
       clearAuthFailures(req)
       if (needsBody && !bodyRead) {
-        rawBody = await readRawBody(req)
+        rawBody = await readRawBody(req, bodyLimit)
         bodyRead = true
+      }
+
+      if (browserRead || browserSession) {
+        if (browserSession && authResult.method !== 'hmac-sha256') {
+          return sendJson(res, 403, { ok: false, error: 'browser_signature_required' })
+        }
+        if (req.url !== pathname || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          return sendJson(res, 400, { ok: false, error: 'invalid_browser_request' })
+        }
+        const cancel = new AbortController()
+        res.once('close', () => cancel.abort())
+        const result = browserSession
+          ? await handleBrowserSession(rawBody, cancel.signal)
+          : await readBrowser(rawBody, cancel.signal)
+        return sendJson(res, result.status, result.body)
       }
 
       const parsedBody = rawBody ? JSON.parse(rawBody) : {}
@@ -228,6 +356,7 @@ export function createDotsCloudServer(opts = {}) {
           fencingEpoch: bridgeHub.getCurrentFencingEpoch(),
           bridgeNodes: bridgeHub.getNodeSnapshot(),
           vault: vault.summary(),
+          telegramRemote: telegramRemote?.status() ?? remoteStatus,
           steelActiveSessions: steelClient?.activeSessionCount ?? 0,
           parkedMissions: store.listMissions({ status: 'waiting_local_bridge', limit: 50 }).length,
           pendingApprovals: store.listApprovals({ status: 'pending', limit: 50 }).length,
@@ -491,6 +620,7 @@ export function createDotsCloudServer(opts = {}) {
         resolve()
       })
     })
+    await startRemote()
     const addr = server.address()
     return {
       host: typeof addr === 'object' && addr ? addr.address : host,
@@ -506,7 +636,14 @@ export function createDotsCloudServer(opts = {}) {
     closed = true
 
     runner.stop()
+    await telegramRemote?.dispose().catch(() => {})
+    telegramRemote = null
+    pollerLock?.close()
+    pollerLock = null
     bridgeHub.closeAll('server_shutdown')
+    if (browserSessions) {
+      await browserSessions.then(handler => handler.dispose()).catch(() => {})
+    }
     if (steelClient) {
       await Promise.race([
         steelClient.reapAll('server_shutdown'),
@@ -540,6 +677,7 @@ export function createDotsCloudServer(opts = {}) {
 
   return {
     server,
+    get telegramRemote() { return telegramRemote },
     vault,
     store,
     syncEngine,

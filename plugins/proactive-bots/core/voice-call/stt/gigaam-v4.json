@@ -1,0 +1,36 @@
+{
+  "revision": "9fe3ebf50c9e0cce5eed60d546938632238b6a96",
+  "files": {
+    "config.json": {
+      "size": 2826,
+      "oid": "e6cdc31cc840333c02a425b6e3dd4ceb074295ec",
+      "sha256": "05bc09964ee47e29c1e926ef01d70978e3d686d102f1ca0324067bead88682ca"
+    },
+    "modeling_gigaam.py": {
+      "size": 177771,
+      "oid": "cc0cc657b393d67efeeed2b8577a38ecd5bfabae",
+      "sha256": "dc0b2b56e98c55dddcce2ec6400ea8df3958883a700c153a869577bcf4f52db8"
+    },
+    "model.safetensors": {
+      "size": 486276070,
+      "sha256": "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a"
+    },
+    "e2e_tokenizer.model": {
+      "size": 14686,
+      "sha256": "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"
+    },
+    "raw_tokenizer.model": {
+      "size": 15374,
+      "sha256": "dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc"
+    },
+    "vad_config.json": {
+      "size": 767,
+      "oid": "f683e1c84599c2ae92f0b301a2fdb1b18583f9a1",
+      "sha256": "a2668614c2e0f8385115b6676c10c4cc02eb105bec4b4982582c56838c4b1141"
+    },
+    "vad.safetensors": {
+      "size": 5378188,
+      "sha256": "fd8dfeba717992416d7f76689977c4ae9e9cc99737c1853ed625355b9f2bf692"
+    }
+  }
+}

@@ -12,17 +12,24 @@
  */
 
 import fs from 'node:fs';
+import { createLocalStt } from './core/voice-call/stt/index.js';
 import { createFactoryBridge } from './core/transport/factory-handoff.js';
 import { createRunId } from './core/shared/ids.js';
+import { computeStateHash } from './core/shared/hash.js';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveIntegrationsConfig, validateTimeZone } from './core/domain/integrations-config.js';
-import { discoverDefaultPrimeMcpServers, ensurePrimeBootstrapped, resolvePrimaryCompanionBot } from './core/domain/prime-bootstrap.js';
+import { isDeepStrictEqual } from 'node:util';
+import { integrationDefaults, narrowIntegrationGrants, planIntegrationGrants } from './core/domain/integration-grants.js';
+import { ensurePrimeBootstrapped, resolvePrimaryCompanionBot } from './core/domain/prime-bootstrap.js';
 import { MemoryProactiveRepository } from './core/storage/repository.js';
 import { DomainProactiveRepository } from './core/storage/domain-repository.js';
 import { SqliteDendremStore } from './core/storage/sqlite-dendrem-store.js';
 import { DendremService } from './core/memory/dendrem-service.js';
 import { BotMemoryService } from './core/memory/bot-memory-service.js';
+import { HotBeliefState } from './core/memory/hot-belief-state.js';
+import { createEvidenceReviewer } from './core/execution/review-worker.js';
+import { featureRegistry } from './core/features/index.js';
 import { NightlyDreamer } from './core/memory/dreamer.js';
 import { CrossBotMemoryProtocol } from './core/memory/cross-bot-protocol.js';
 import { AutoMemoryIngestor } from './core/memory/auto-memory-ingestor.js';
@@ -49,7 +56,7 @@ import { LmsConnector } from './core/execution/lms-connector.js';
 import { createPrimeToolHandlers, registerPrimeTools } from './core/prime/prime-tools.js';
 import { registerPrimePromptSection } from './core/prime/prompt-section.js';
 import { registerDotsSlashCommands } from './core/prime/slash-commands.js';
-import { ProactiveBotsHttpController, resolveTrustedAttachments as resolveTrustedAttachmentsFn } from './core/transport/http-controller.js';
+import { ProactiveBotsHttpController, resolveTrustedAttachments as resolveTrustedAttachmentsFn, resolveTrustedAttachmentsAsync as resolveTrustedAttachmentsAsyncFn } from './core/transport/http-controller.js';
 import { createVoiceCallSubsystem } from './core/voice-call/index.js';
 import { bindOptionalService, createDisposalFence, getOptionalService } from './core/shared/cordis-utils.js';
 
@@ -147,10 +154,11 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     auditLedger,
   });
 
-  const dendrem = overrides.dendrem ?? new DendremService(sqliteStore, { clock, auditLedger });
+  const dendrem = overrides.dendrem ?? new DendremService(sqliteStore, { clock, auditLedger, repository });
   const botMemory = overrides.botMemory ?? new BotMemoryService(sqliteStore, { clock });
   const dreamer = overrides.dreamer ?? new NightlyDreamer(sqliteStore, botMemory, { clock });
-  const crossBotMemory = overrides.crossBotMemory ?? new CrossBotMemoryProtocol(sqliteStore, { auditLedger, clock });
+  const crossBotMemory = overrides.crossBotMemory ?? new CrossBotMemoryProtocol(sqliteStore, { auditLedger, repository, clock });
+  const hotBeliefState = overrides.hotBeliefState ?? new HotBeliefState({ clock: () => clock().getTime() });
   const sealedVault = overrides.sealedVault ?? new SealedSiteVault({
     dataDir: storageDomain ? dataDir : ':memory:',
     redactor,
@@ -179,6 +187,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     cdpUrl: integrations.lms.cdpUrl || integrations.browser.cdpUrl,
   });
   const memoryIngestor = overrides.memoryIngestor ?? new AutoMemoryIngestor({
+    semanticModelDir: env.DSH_DOTS_MEMORY_BLINK_DIR,
     sqliteStore,
     dendrem,
     botMemory,
@@ -187,7 +196,10 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   });
 
   const quotaService = overrides.quotaService ?? getOptionalService(ctx, 'localModelQuota') ?? null;
-  const localVoice = overrides.localVoice ?? getOptionalService(ctx, 'localVoice') ?? null;
+  // This detector does no networking, model loading or microphone access.
+  // Never confuse an absent Voice Whisper plugin with a cloud STT selection.
+  const localFallback = overrides.localVoice ?? (overrides.disableLocalStt ? null : createLocalStt());
+  const localVoice = overrides.localVoice ?? getOptionalService(ctx, 'localVoice') ?? localFallback;
 
   const prospectiveMatcher = overrides.prospectiveMatcher ?? new ProspectiveMatcher(sqliteStore, { clock });
   const attentionState = overrides.attentionState ?? new FleetAttentionState({ settings, clock });
@@ -247,6 +259,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     jobsAnchor,
     actuationGateway,
     eventBus,
+    hotBeliefState,
     triageInvoker: overrides.triageInvoker ?? null,
     fastChatInvoker: overrides.fastChatInvoker ?? null,
     workerInvoker: overrides.workerInvoker ?? null,
@@ -265,7 +278,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     ].filter(Boolean).join('\n');
     const runId = createRunId();
     return await jobsAnchor.admit(runId, {
-      botId: targetBot.id,
+      botId: targetBot.id, maxWallClockMs: targetBot.governance?.budgets?.maxWallClockMs,
       label: `Swarm ${role} (${targetBot.slug})`,
       signal,
       runFn: ({ parent, signal: runSignal }) => botRunner.invokeIsolatedWorker({
@@ -305,6 +318,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     jobsAnchor,
     killSwitch,
     cashGuard,
+    hotBeliefState,
     clock,
   });
 
@@ -340,6 +354,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     botMemory,
     dreamer,
     crossBotMemory,
+    hotBeliefState,
     sealedVault,
     browserAuth,
     lmsConnector,
@@ -350,6 +365,12 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     resetEpoch: 0,
     allowMockAttachments: Boolean(overrides.allowMockAttachments),
     resolveTrustedAttachments: (raw, opts = {}) => resolveTrustedAttachmentsFn(raw, {
+      attachmentsDir: path.join(dataDir, 'attachments'),
+      botId: opts?.botId ?? null,
+      allowMockAttachments: Boolean(overrides.allowMockAttachments),
+      strictOwnership: Boolean(opts?.strictOwnership),
+    }),
+    resolveTrustedAttachmentsAsync: (raw, opts = {}) => resolveTrustedAttachmentsAsyncFn(raw, {
       attachmentsDir: path.join(dataDir, 'attachments'),
       botId: opts?.botId ?? null,
       allowMockAttachments: Boolean(overrides.allowMockAttachments),
@@ -378,7 +399,7 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     agentBotRegistry,
     cloudBridgeUrl: overrides.cloudBridgeUrl ?? null,
   };
-  services.getEffectiveSettings = async () => applyEffectiveTz(await repository.getSettings().catch(() => settings));
+  services.getEffectiveSettings = async stored => applyEffectiveTz(stored ?? await repository.getSettings().catch(() => settings));
   services.timezoneOverridden = Boolean(forcedTz);
   services.resolveIntegrationsFor = (storedSettings = {}) => resolveIntegrationsConfig({
     hostConfig: effectiveRawConfig,
@@ -390,98 +411,51 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     env,
     settings: {},
   });
-  const reconcileIntegrationDefaults = async (cfg) => {
-    const newRoots = Array.isArray(cfg?.identity?.workspaceRoots) ? cfg.identity.workspaceRoots.filter(Boolean) : [];
-    const newShell = Array.isArray(cfg?.identity?.shellAllowlist) ? cfg.identity.shellAllowlist.filter(Boolean) : [];
-    const newMcp = discoverDefaultPrimeMcpServers(cfg);
-    const bots = await repository.listBots({ includeArchived: false }).catch(() => []);
-    const pending = await repository.listApprovals({ status: 'pending' }).catch(() => []);
-    for (const bot of bots) {
-      if (!bot || (bot.role !== 'chief_meta' && bot.id !== 'bot_prime')) continue;
-      const caps = bot.capabilities ?? {};
-      const meta = caps.integrationDefaults ?? {};
-      const oldMeta = {
-        workspaceRoots: Array.isArray(meta.workspaceRoots) ? meta.workspaceRoots : [],
-        shellAllowlist: Array.isArray(meta.shellAllowlist) ? meta.shellAllowlist : [],
-        mcpServers: Array.isArray(meta.mcpServers) ? meta.mcpServers : [],
+  const reconcileIntegrationDefaults = async () => {
+    const bots = await repository.listBots({ includeArchived: false });
+    for (const candidate of bots) {
+      if (candidate.role !== 'chief_meta' && candidate.id !== 'bot_prime') continue;
+      let plan;
+      // Use the live manifest inside the same queue as approval, so an
+      // earlier settings save cannot reapply an out-of-date access policy.
+      const narrow = async bot => {
+        if (bot.status === 'archived' || (bot.role !== 'chief_meta' && bot.id !== 'bot_prime')) return null;
+        const cfg = services.resolveIntegrationsFor(await repository.getSettings());
+        plan = planIntegrationGrants(bot, integrationDefaults(cfg));
+        return Object.keys(plan.narrowing).length ? narrowIntegrationGrants(bot, plan.narrowing) : null;
       };
-      const nextMeta = {
-        workspaceRoots: [...newRoots],
-        shellAllowlist: [...newShell],
-        mcpServers: [...newMcp],
+      let bot;
+      if (typeof repository.patchBot === 'function') bot = await repository.patchBot(candidate.id, narrow);
+      else {
+        const updated = await narrow(candidate);
+        bot = updated ? await repository.saveBot(updated, { expectedRevision: candidate.revision }) : candidate;
+      }
+      if (!plan || !bot) continue;
+      if (Object.keys(plan.narrowing).length) eventBus?.publish?.('bot/updated', { bot });
+      if (!policyGate?.createApprovalRequest) continue;
+      const pendingOperation = {
+        kind: 'apply_bot_capabilities', botId: bot.id, expectedRevision: bot.revision,
+        expectedCreatedAt: bot.createdAt, capabilitiesPatch: plan.expansion,
       };
-      const patchCaps = {};
-      const reasons = [];
-      let requiresApproval = false;
-      let changed = false;
-
-      const fsCaps = caps.filesystem ?? {};
-      const oldRoots = Array.isArray(fsCaps.allowedRoots) ? fsCaps.allowedRoots : [];
-      if ((fsCaps.mode === 'workspace_write' || oldMeta.workspaceRoots.length > 0) && (newRoots.length > 0 || oldMeta.workspaceRoots.length > 0)) {
-        const inherited = new Set(oldMeta.workspaceRoots);
-        const explicit = oldRoots.filter(r => !inherited.has(r));
-        const nextRoots = [...new Set([...explicit, ...newRoots])];
-        const added = newRoots.filter(r => !oldRoots.includes(r));
-        const removed = oldRoots.filter(r => inherited.has(r) && !newRoots.includes(r));
-        if (added.length > 0) { requiresApproval = true; reasons.push(`filesystem roots +${added.join(',')}`); }
-        if (removed.length > 0) reasons.push(`filesystem roots -${removed.join(',')}`);
-        if (JSON.stringify(nextRoots) !== JSON.stringify(oldRoots)) { patchCaps.filesystem = { ...fsCaps, allowedRoots: nextRoots }; changed = true; }
-      }
-
-      const shellCaps = caps.shell ?? {};
-      const oldShell = Array.isArray(shellCaps.commandAllowlist) ? shellCaps.commandAllowlist : [];
-      if (shellCaps.enabled === true && (newShell.length > 0 || oldMeta.shellAllowlist.length > 0)) {
-        const inherited = new Set(oldMeta.shellAllowlist);
-        const explicit = oldShell.filter(c => !inherited.has(c));
-        const nextShell = [...new Set([...explicit, ...newShell])];
-        const added = newShell.filter(c => !oldShell.includes(c));
-        const removed = oldShell.filter(c => inherited.has(c) && !newShell.includes(c));
-        if (added.length > 0) { requiresApproval = true; reasons.push(`shell allowlist +${added.join(',')}`); }
-        if (removed.length > 0) reasons.push(`shell allowlist -${removed.join(',')}`);
-        if (JSON.stringify(nextShell) !== JSON.stringify(oldShell)) { patchCaps.shell = { ...shellCaps, commandAllowlist: nextShell }; changed = true; }
-      }
-
-      const oldMcp = Array.isArray(caps.mcpServers) ? caps.mcpServers : [];
-      {
-        const inherited = new Set(oldMeta.mcpServers);
-        const explicit = oldMcp.filter(s => !inherited.has(s));
-        const nextMcp = [...new Set([...explicit, ...newMcp])];
-        const added = newMcp.filter(s => !oldMcp.includes(s));
-        const removed = oldMcp.filter(s => inherited.has(s) && !newMcp.includes(s));
-        if (added.length > 0) { requiresApproval = true; reasons.push(`mcp servers +${added.join(',')}`); }
-        if (removed.length > 0) reasons.push(`mcp servers -${removed.join(',')}`);
-        if (JSON.stringify(nextMcp) !== JSON.stringify(oldMcp)) { patchCaps.mcpServers = nextMcp; changed = true; }
-      }
-
-      if (JSON.stringify(nextMeta) !== JSON.stringify(oldMeta)) changed = true;
-      if (changed) patchCaps.integrationDefaults = nextMeta;
-      if (Object.keys(patchCaps).length === 0) continue;
-      if (requiresApproval) {
-        const preview = reasons.join('; ');
-        const alreadyPending = pending.some(a => a.botId === bot.id && a.actionType === 'integration.defaults_reconcile' && a.preview === preview);
-        if (!alreadyPending && policyGate?.createApprovalRequest) {
-          const pendingOperation = { kind: 'apply_bot_capabilities', botId: bot.id, capabilitiesPatch: patchCaps };
-          await policyGate.createApprovalRequest({
-            botId: bot.id,
-            actionType: 'integration.defaults_reconcile',
-            riskTier: 'L3',
-            title: `Apply integration defaults to "${bot.name}"`,
-            preview,
-            reason: 'Integration defaults broaden existing bot capabilities; explicit approval required',
-            pendingOperation,
-            spec: { pendingOperation },
-          }).catch(() => null);
-        }
-      } else {
-        const updated = await repository.saveBot({
-          ...bot,
-          capabilities: { ...caps, ...patchCaps },
-        }).catch(() => null);
-        if (updated) eventBus?.publish?.('bot/updated', { bot: updated });
-      }
+      const relevant = (await repository.listApprovals({ botId: bot.id }))
+        .filter(a => a.actionType === 'integration.defaults_reconcile' && ['pending', 'paused_by_kill_switch'].includes(a.status));
+      const match = plan.preview && relevant.find(a =>
+        (!a.expiresAt || Date.parse(a.expiresAt) > clock().getTime()) &&
+        isDeepStrictEqual(a.pendingOperation ?? a.spec?.pendingOperation, pendingOperation));
+      await policyGate.expireIntegrationProposals?.(bot.id, relevant.filter(a => a !== match).map(a => a.id));
+      if (!plan.preview || match) continue;
+      await policyGate.createApprovalRequest({
+        botId: bot.id, actionType: 'integration.defaults_reconcile', riskTier: 'L3',
+        title: `Apply integration defaults to "${bot.name}"`,
+        preview: plan.preview,
+        reason: 'Integration defaults broaden existing bot capabilities; explicit approval required',
+        pendingOperation,
+        spec: { pendingOperation },
+      });
     }
   };
 
+  let reconcileTail = Promise.resolve();
   services.applyIntegrations = async ({ reconcile = false } = {}) => {
     const liveStored = await repository.getSettings().catch(() => settings);
     const liveSettings = applyEffectiveTz(liveStored);
@@ -516,36 +490,72 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     }
     if (services.ramGuard) services.ramGuard.ollamaBaseUrl = next.models.ollamaBaseUrl;
     services.ttsRouter?.configure?.({ pythonPath: next.tts.pythonPath });
-    if (reconcile) await reconcileIntegrationDefaults(next).catch(() => {});
+    if (reconcile) {
+      const current = reconcileTail.then(reconcileIntegrationDefaults);
+      reconcileTail = current.catch(() => {});
+      await current;
+    }
     return next;
   };
+  if (memoryIngestor && !memoryIngestor.services) {
+    memoryIngestor.services = services;
+  }
   botRunner.servicesRef = services;
+  botRunner.hotBeliefState = hotBeliefState;
   if (laneManager) {
     laneManager.servicesRef = services;
+    laneManager.hotBeliefState = hotBeliefState;
   }
   if (voiceCall?.callManager) {
     voiceCall.callManager.servicesRef = services;
     voiceCall.callManager.botRunner = botRunner;
+    voiceCall.callManager.hotBeliefState = hotBeliefState;
+    if (voiceCall.callManager.prewarmer && !voiceCall.callManager.prewarmer.hotBeliefState) {
+      voiceCall.callManager.prewarmer.hotBeliefState = hotBeliefState;
+    }
   }
   if (voiceCall?.callManager?.orchestrator) {
     voiceCall.callManager.orchestrator.servicesRef = services;
     voiceCall.callManager.orchestrator.botRunner = botRunner;
+    voiceCall.callManager.orchestrator.hotBeliefState = hotBeliefState;
+  }
+
+  // MEM-6: Register DendrEM access profiles on startup for all existing bots
+  if (typeof dendrem?.registerBotAccessProfile === 'function') {
+    const startupBots = await repository.listBots({ includeArchived: true }).catch(() => []);
+    for (const bot of startupBots) {
+      if (bot?.id && bot.memoryScope) {
+        dendrem.registerBotAccessProfile(bot.id, bot.memoryScope);
+      }
+    }
   }
   services.primeHandlers = createPrimeToolHandlers(services);
   const http = new ProactiveBotsHttpController(services);
+  services.http = http;
+  services.clock = clock;
+  const features = featureRegistry(services, overrides);
+  services.featureRegistry = features;
+  services.reviewEvidence = overrides.reviewEvidence ?? createEvidenceReviewer(services);
 
   const disposers = [];
   let disposed = false;
   let schedulerTimer = null;
+  const pendingSchedulerWrites = new Set();
+  const inFlightTriggers = new Set();
+  const dispatchQueue = [];
 
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
     fence.dispose();
+    services.resetEpoch++;
+    killSwitch?.abortAllRuns?.({ reason: 'plugin_unloaded' });
     if (schedulerTimer) {
       clearInterval(schedulerTimer);
       schedulerTimer = null;
     }
+    dispatchQueue.length = 0;
+    inFlightTriggers.clear();
 
     const errors = [];
     const pending = [];
@@ -557,11 +567,21 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
         errors.push(e);
       }
     }
+    await features.dispose().catch(e => errors.push(e));
     if (pending.length > 0) await Promise.allSettled(pending);
     try { laneManager?.dispose?.(); } catch (e) { errors.push(e); }
     await voiceCall.dispose().catch(e => errors.push(e));
+    if (!overrides.localVoice && localFallback) {
+      try { await localFallback.dispose(); } catch (e) { errors.push(e); }
+    }
     await jobsAnchor.dispose().catch(e => errors.push(e));
     await actuationGateway.dispose().catch(e => errors.push(e));
+    await botRunner.drain?.().catch(e => errors.push(e));
+    // The timer is stopped. Finish any already submitted trigger updates
+    // before closing storage, without waiting on a stalled worker.
+    if (pendingSchedulerWrites.size > 0) {
+      await Promise.allSettled([...pendingSchedulerWrites]);
+    }
     try { sqliteStore.close(); } catch (e) { errors.push(e); }
     await repository.close().catch(e => errors.push(e));
     eventBus.clear();
@@ -571,6 +591,32 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
   };
 
   try {
+    await features.prepare();
+    // The ATC is seeded from persisted settings. Keep its pause in sync on
+    // both owner HTTP and slash-command paths, including after a cold start.
+    // Read the live flag, since pause and resume can finish out of order.
+    const syncPause = () => { attentionState.globalPaused = killSwitch.isGlobalPaused(); };
+    if (eventBus.subscribeTopic && killSwitch.isGlobalPaused) {
+      disposers.push(eventBus.subscribeTopic('kill_switch/global', syncPause));
+      disposers.push(eventBus.subscribeTopic('kill_switch/resumed', syncPause));
+    }
+    // MEM-6: Keep DendrEM access profiles & HotBeliefState synced across bot lifecycle events
+    if (eventBus.subscribeTopic) {
+      const syncBotProfile = (ev) => {
+        const bot = ev?.bot ?? ev;
+        if (bot?.id && bot.memoryScope && typeof dendrem?.registerBotAccessProfile === 'function') {
+          dendrem.registerBotAccessProfile(bot.id, bot.memoryScope);
+        }
+      };
+      disposers.push(eventBus.subscribeTopic('bot/created', syncBotProfile));
+      disposers.push(eventBus.subscribeTopic('bot/updated', syncBotProfile));
+      disposers.push(eventBus.subscribeTopic('bot/archived', (ev) => {
+        if (ev?.deleted && ev?.botId) {
+          hotBeliefState?.clear?.(ev.botId);
+          dendrem?._botPolicies?.delete?.(ev.botId);
+        }
+      }));
+    }
     disposers.push(http.register(ctx));
     disposers.push(voiceCall.register(ctx));
     disposers.push(registerPrimeTools(ctx, services));
@@ -578,12 +624,16 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
     bindOptionalService(ctx, 'commands', disposers, targetCtx => registerDotsSlashCommands(targetCtx, services));
     bindOptionalService(ctx, 'localVoice', disposers, (targetCtx) => {
       const lv = getOptionalService(targetCtx, 'localVoice');
-      if (lv) {
-        services.localVoice = lv;
-        if (voiceCall?.callManager) voiceCall.callManager._localVoice = lv;
-        eventBus.publish('dictation/ready', { available: true, provider: 'localVoice' });
-      }
-      return () => {};
+      if (!lv || overrides.localVoice || disposed) return;
+      const setVoice = value => {
+        services.localVoice = value;
+        if (voiceCall?.callManager) voiceCall.callManager._localVoice = value;
+        eventBus.publish('dictation/ready', { available: Boolean(value), provider: value ? 'localVoice' : 'none' });
+      };
+      setVoice(lv);
+      return () => {
+        if (!disposed && services.localVoice === lv) setVoice(localFallback);
+      };
     });
     bindOptionalService(ctx, 'localModelQuota', disposers, (targetCtx) => {
       const lmq = getOptionalService(targetCtx, 'localModelQuota');
@@ -591,14 +641,23 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
         modelRouter.quotaService = lmq;
         governor.quotaService = lmq;
       }
-      return () => {};
+      return () => {
+        if (lmq && modelRouter.quotaService === lmq) modelRouter.quotaService = null;
+        if (lmq && governor.quotaService === lmq) governor.quotaService = null;
+      };
     });
+
+    await features.start();
 
     // Live AdaptiveScheduler tick loop in real DSH Host runtime (30s cadence, unref'd, safe under kill switch & dotsEnabled)
     if (storageDomain || rawConfig.enableSchedulerLoop === true) {
       const tickMs = Number(rawConfig.schedulerPollMs) || 30_000;
-      let ticking = false;
+      const fleetConcurrency = Math.max(1, Math.min(16, Number(rawConfig.schedulerConcurrency) || 4));
+      const pruneIntervalMs = Math.max(50, Number(rawConfig.memoryPruneIntervalMs) || 900_000);
+      let sweeping = false;
+      let activeWorkers = 0;
       let lastTickAt = clock();
+      let lastPruneAtMs = 0;
       let lastDreamDay = null;
       let nextDreamAtMs = (() => {
         try {
@@ -609,28 +668,132 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           return 0;
         }
       })();
+
+      const drainDispatchQueue = () => {
+        while (dispatchQueue.length > 0) {
+          const rem = dispatchQueue.shift();
+          if (rem) inFlightTriggers.delete(`${rem.bot.id}:${rem.trig.id}`);
+        }
+      };
+
+      const trackWrite = (promise) => {
+        const tracked = Promise.resolve(promise).catch(() => {});
+        pendingSchedulerWrites.add(tracked);
+        tracked.finally(() => pendingSchedulerWrites.delete(tracked));
+        return tracked;
+      };
+
+      const saveTriggerPatch = async (botId, prevTrig, updated, epoch) => {
+        if (disposed || services.resetEpoch !== epoch) return;
+        const patch = {
+          ...updated.runtimeState,
+          ...(updated.enabled !== prevTrig.enabled ? { enabled: updated.enabled } : {}),
+        };
+        const writePromise = typeof repository.updateTriggerRuntimeStates === 'function'
+          ? repository.updateTriggerRuntimeStates(botId, { [updated.id]: patch })
+          : repository.getTriggers(botId).then((cur) => {
+              if (disposed || services.resetEpoch !== epoch) return;
+              const next = cur.map(t => (t.id === updated.id ? updated : t));
+              return repository.saveTriggers(botId, next);
+            });
+        await trackWrite(writePromise);
+      };
+
+      const runDispatchItem = async ({ bot, trig, fireCount, epoch }) => {
+        const key = `${bot.id}:${trig.id}`;
+        const live = () => !disposed && services.resetEpoch === epoch && !fence.disposed;
+        try {
+          let updatedTrig = trig;
+          for (let f = 0; f < Math.min(3, fireCount); f += 1) {
+            if (!live() || killSwitch.isGlobalPaused() || killSwitch.isBotPaused(bot.id)) break;
+            let outcome = 'no_action';
+            try {
+              // If the run survived but the schedule write did not,
+              // BotRunner can recover the same occurrence on restart.
+              const runId = 'run_tick_' + computeStateHash([bot.id, trig.id, updatedTrig.runtimeState.nextFireAt, f]).slice(0, 32);
+              const res = await botRunner.executeTick({ bot, trigger: updatedTrig, runId, now: clock() });
+              if (res?.envelope) outcome = 'delivered';
+              else if (res?.run?.status === 'completed') outcome = 'acted';
+              else if (res?.run?.status === 'failed' || res?.run?.status === 'error') outcome = 'error';
+            } catch {
+              outcome = 'error';
+            }
+            if (!live()) return;
+            const prevTrig = updatedTrig;
+            try {
+              updatedTrig = scheduler.recordTickOutcome(updatedTrig, { outcome, now: clock() });
+            } catch (schedErr) {
+              // H11: Quarantine trigger on backoff calculation failure so it never loops hot!
+              updatedTrig = {
+                ...updatedTrig,
+                runtimeState: {
+                  ...(updatedTrig.runtimeState ?? {}),
+                  backoffUntil: new Date(clock().getTime() + 300_000).toISOString(),
+                  lastError: String(schedErr?.message ?? schedErr).slice(0, 240),
+                },
+              };
+            }
+            // Commit this occurrence before another worker can block.
+            await saveTriggerPatch(bot.id, prevTrig, updatedTrig, epoch);
+          }
+        } catch (trigErr) {
+          if (!live()) return;
+          let backedOff;
+          try {
+            backedOff = scheduler.recordTickOutcome(trig, { outcome: 'error', now: clock() });
+          } catch (schedErr) {
+            backedOff = {
+              ...trig,
+              runtimeState: {
+                ...(trig.runtimeState ?? {}),
+                backoffUntil: new Date(clock().getTime() + 300_000).toISOString(),
+                lastError: String(schedErr?.message ?? trigErr?.message ?? schedErr ?? trigErr).slice(0, 240),
+              },
+            };
+          }
+          await saveTriggerPatch(bot.id, trig, backedOff, epoch);
+        } finally {
+          inFlightTriggers.delete(key);
+        }
+      };
+
       schedulerTimer = setInterval(async () => {
-        if (disposed || ticking || killSwitch.isGlobalPaused()) return;
-        ticking = true;
+        if (disposed || sweeping) return;
+        if (killSwitch.isGlobalPaused()) {
+          if (activeWorkers === 0) drainDispatchQueue();
+          return;
+        }
+        sweeping = true;
+        const epoch = services.resetEpoch;
+        const live = () => !disposed && services.resetEpoch === epoch && !fence.disposed;
+        const spawnedWorkers = [];
         try {
           const now = clock();
           const nowMs = now.getTime();
           const liveSettings = applyEffectiveTz(await repository.getSettings().catch(() => settings));
-          if (liveSettings?.dotsEnabled === false) return;
+          if (!live() || liveSettings?.dotsEnabled === false) return;
 
           scheduler.sweepInactivityWatchdog(now);
           if (typeof policyGate.sweepExpiredApprovals === 'function') {
             await policyGate.sweepExpiredApprovals(now).catch(() => {});
           }
 
+          // MEM-8: Periodically prune expired memories independently of legacyAutoDreamer!
+          if (live() && typeof botMemory?.pruneExpired === 'function'
+              && (lastPruneAtMs === 0 || nowMs < lastPruneAtMs || (nowMs - lastPruneAtMs >= pruneIntervalMs))) {
+            lastPruneAtMs = nowMs;
+            try { botMemory.pruneExpired(); } catch {}
+          }
+
+          if (!live()) return;
           const bots = await repository.listBots({ status: 'active' });
 
-          // Daily NightlyDreamer consolidation cycle (default 03:15 local time, once per calendar day)
+          // The reversible, reviewed dream service owns automatic learning by default.
           const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-          if (nextDreamAtMs > 0 && nowMs >= nextDreamAtMs && lastDreamDay !== todayKey) {
+          if (rawConfig.legacyAutoDreamer === true && nextDreamAtMs > 0 && nowMs >= nextDreamAtMs && lastDreamDay !== todayKey) {
             lastDreamDay = todayKey;
             for (const bot of bots) {
-              if (disposed || killSwitch.isBotPaused(bot.id)) continue;
+              if (!live() || killSwitch.isBotPaused(bot.id)) continue;
               await dreamer.runCycle({ botId: bot.id }).catch(() => {});
             }
             try {
@@ -643,29 +806,25 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
           }
 
           for (const bot of bots) {
-            if (disposed || killSwitch.isBotPaused(bot.id)) continue;
+            if (!live() || killSwitch.isBotPaused(bot.id)) continue;
             const triggers = await repository.getTriggers(bot.id);
-            let mutated = false;
-            const runtimeStateMap = {};
-            const nextTriggers = [...triggers];
-            for (let i = 0; i < nextTriggers.length; i += 1) {
-              const trig = nextTriggers[i];
+            for (let i = 0; i < triggers.length; i += 1) {
+              if (!live() || killSwitch.isBotPaused(bot.id)) break;
+              const trig = triggers[i];
               if (!trig || trig.enabled === false) continue;
+              const key = `${bot.id}:${trig.id}`;
+              if (inFlightTriggers.has(key)) continue;
               // H11: Isolate each trigger inside its own try/catch so 1 malformed/failing trigger NEVER stalls the fleet!
               try {
                 if (trig.runtimeState?.backoffUntil && Date.parse(trig.runtimeState.backoffUntil) > nowMs) continue;
                 if (!trig.runtimeState?.nextFireAt) {
                   const nextAt = scheduler.computeNextFire(trig, { now });
                   if (nextAt) {
-                    const nextState = { ...trig.runtimeState, nextFireAt: nextAt };
-                    nextTriggers[i] = { ...trig, runtimeState: nextState };
-                    runtimeStateMap[trig.id] = nextState;
-                    mutated = true;
+                    await saveTriggerPatch(bot.id, trig, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } }, epoch);
                   }
                   continue;
                 }
                 if (Date.parse(trig.runtimeState.nextFireAt) <= nowMs) {
-                  if (disposed || killSwitch.isBotPaused(bot.id)) break;
                   const misfire = typeof scheduler.resolveMisfires === 'function'
                     ? scheduler.resolveMisfires([trig], { scheduledFireAt: trig.runtimeState.nextFireAt, lastTickAt, now })
                     : resolveMisfires(trig, { scheduledFireAt: trig.runtimeState.nextFireAt, now });
@@ -674,44 +833,16 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                     : (Number.isFinite(misfire?.fireCount) ? misfire.fireCount : 1);
                   if (fireCount <= 0) {
                     const nextAt = scheduler.computeNextFire(trig, { now });
-                    const nextState = { ...trig.runtimeState, nextFireAt: nextAt };
-                    nextTriggers[i] = { ...trig, runtimeState: nextState };
-                    runtimeStateMap[trig.id] = nextState;
-                    mutated = true;
+                    await saveTriggerPatch(bot.id, trig, { ...trig, runtimeState: { ...trig.runtimeState, nextFireAt: nextAt } }, epoch);
                     continue;
                   }
-                  let updatedTrig = trig;
-                  for (let f = 0; f < Math.min(3, fireCount); f += 1) {
-                    if (disposed || killSwitch.isBotPaused(bot.id)) break;
-                    let outcome = 'no_action';
-                    try {
-                      const res = await botRunner.executeTick({ bot, trigger: updatedTrig, now: clock() });
-                      if (res?.envelope) outcome = 'delivered';
-                      else if (res?.run?.status === 'completed') outcome = 'acted';
-                      else if (res?.run?.status === 'failed' || res?.run?.status === 'error') outcome = 'error';
-                    } catch {
-                      outcome = 'error';
-                    }
-                    try {
-                      updatedTrig = scheduler.recordTickOutcome(updatedTrig, { outcome, now: clock() });
-                    } catch (schedErr) {
-                      // H11: Quarantine trigger on backoff calculation failure so it never loops hot!
-                      updatedTrig = {
-                        ...updatedTrig,
-                        runtimeState: {
-                          ...(updatedTrig.runtimeState ?? {}),
-                          backoffUntil: new Date(clock().getTime() + 300_000).toISOString(),
-                          lastError: String(schedErr?.message ?? schedErr).slice(0, 240),
-                        },
-                      };
-                    }
-                  }
-                  nextTriggers[i] = updatedTrig;
-                  runtimeStateMap[trig.id] = {
-                    ...updatedTrig.runtimeState,
-                    ...(updatedTrig.enabled !== trig.enabled ? { enabled: updatedTrig.enabled } : {}),
-                  };
-                  mutated = true;
+                  inFlightTriggers.add(key);
+                  dispatchQueue.push({
+                    bot,
+                    trig,
+                    fireCount,
+                    epoch,
+                  });
                 }
               } catch (trigErr) {
                 let backedOff;
@@ -727,27 +858,43 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
                     },
                   };
                 }
-                nextTriggers[i] = backedOff;
-                runtimeStateMap[trig.id] = {
-                  ...backedOff.runtimeState,
-                  ...(backedOff.enabled !== trig.enabled ? { enabled: backedOff.enabled } : {}),
-                };
-                mutated = true;
+                await saveTriggerPatch(bot.id, trig, backedOff, epoch);
               }
             }
-            if (mutated && !disposed) {
-              if (typeof repository.updateTriggerRuntimeStates === 'function') {
-                await repository.updateTriggerRuntimeStates(bot.id, runtimeStateMap).catch(() => {});
-              } else {
-                await repository.saveTriggers(bot.id, nextTriggers).catch(() => {});
-              }
+          }
+          if (live() && dispatchQueue.length > 0) {
+            const availableSlots = Math.max(0, fleetConcurrency - activeWorkers);
+            const workerCount = Math.min(availableSlots, dispatchQueue.length);
+            for (let w = 0; w < workerCount; w += 1) {
+              activeWorkers += 1;
+              spawnedWorkers.push((async () => {
+                try {
+                  while (live() && !killSwitch.isGlobalPaused()) {
+                    const item = dispatchQueue.shift();
+                    if (!item) break;
+                    if (item.epoch !== services.resetEpoch || killSwitch.isBotPaused(item.bot.id)) {
+                      inFlightTriggers.delete(`${item.bot.id}:${item.trig.id}`);
+                      continue;
+                    }
+                    await runDispatchItem(item);
+                  }
+                  if (!live() || killSwitch.isGlobalPaused()) {
+                    drainDispatchQueue();
+                  }
+                } finally {
+                  activeWorkers -= 1;
+                }
+              })());
             }
           }
           lastTickAt = now;
         } catch {
           // Never crash host loop on transient scheduler error
         } finally {
-          ticking = false;
+          sweeping = false;
+        }
+        if (spawnedWorkers.length > 0) {
+          await Promise.all(spawnedWorkers);
         }
       }, tickMs);
       schedulerTimer.unref?.();
@@ -767,19 +914,16 @@ export async function createProactiveBotsRuntime(ctx, rawConfig = {}, overrides 
 }
 
 export async function buildFollowBaseline(runtime) {
-  const [bots, approvals, missions, deliveries, storedSettings] = await Promise.all([
+  const [bots, approvals, missions, deliveries, effectiveSettings] = await Promise.all([
     runtime.repository.listBots(),
     runtime.repository.listApprovals().catch(() => []),
     runtime.repository.listMissions().catch(() => []),
     runtime.repository.listDeliveries({ limit: 100 }).catch(() => []),
-    runtime.repository.getSettings().catch(() => ({})),
+    (runtime.getEffectiveSettings?.() ?? runtime.repository.getSettings()).catch(() => ({})),
   ]);
-  const effectiveSettings = typeof runtime.getEffectiveSettings === 'function'
-    ? await runtime.getEffectiveSettings().catch(() => storedSettings)
-    : storedSettings;
   const effectiveIntegrations = typeof runtime.resolveIntegrationsFor === 'function'
-    ? runtime.resolveIntegrationsFor(storedSettings)
-    : (runtime.integrations ?? storedSettings.integrations ?? {});
+    ? runtime.resolveIntegrationsFor(effectiveSettings)
+    : (runtime.integrations ?? effectiveSettings.integrations ?? {});
   const settingsView = { ...effectiveSettings, integrations: effectiveIntegrations };
   return {
     bots,

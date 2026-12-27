@@ -148,7 +148,7 @@ test('Security Schema Validation: forbidden FS roots, plaintext secrets rejected
   assert.equal(cronTrig.cron.expression, '15 8 * * *');
 });
 
-test('Prime bootstrap + 6 production Bot Templates instantiate cleanly', async () => {
+test('Prime bootstrap + scheduled and manual bot presets instantiate cleanly', async () => {
   const repo = new MemoryProactiveRepository();
   const prime = await ensurePrimeBootstrapped(repo);
   assert.equal(prime.id, PRIME_BOT_ID);
@@ -160,8 +160,8 @@ test('Prime bootstrap + 6 production Bot Templates instantiate cleanly', async (
   assert.equal(prime2.id, PRIME_BOT_ID);
 
   const templates = listBotTemplates();
-  assert.equal(templates.length, 6);
-  const expectedIds = ['morning-chief', 'inbox-radar', 'research-scout', 'market-monitor', 'habit-coach', 'devops-guardian'];
+  assert.equal(templates.length, 10);
+  const expectedIds = ['morning-chief', 'inbox-radar', 'research-scout', 'market-monitor', 'habit-coach', 'devops-guardian', 'learning-guide', 'choice-guide', 'writing-editor', 'meeting-notes'];
   assert.deepEqual(templates.map(t => t.id), expectedIds);
 
   for (const tpl of BOT_TEMPLATES) {
@@ -169,7 +169,7 @@ test('Prime bootstrap + 6 production Bot Templates instantiate cleanly', async (
     assert.equal(bundle.manifest.governance.riskOverrides.L4, 'ask_first');
     assert.equal(bundle.manifest.modelRouting.billingPolicy, 'subscription_first');
     assert.ok(bundle.soul.identity.length > 10);
-    assert.ok(bundle.triggers.length >= 1);
+    assert.equal(bundle.triggers.length, expectedIds.indexOf(tpl.id) < 6 ? 1 : 0);
   }
 });
 

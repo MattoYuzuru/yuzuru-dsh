@@ -169,14 +169,14 @@ test('BargeInLedger snaps cleanly to word boundaries and formats canonical histo
 test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recommends fallback', async () => {
   const workstationOs = { totalmem: () => 25_769_803_776, freemem: () => 4_000_000_000 };
 
-  // Profile 2: GigaAM-Dev (1773) + Qwen3-TTS-1.7B (2800) + Ollama idle (0) = 4573 MB -> ALLOWED
+  // Profile 2: GigaAM-Dev (1773) + Qwen3-TTS-1.7B (4608) + Ollama idle (0) = 6381 MiB -> ALLOWED
   const guardOk = new RamGuard({
     osImpl: workstationOs,
     fetchImpl: async () => new Response(JSON.stringify({ models: [] }), { status: 200 }),
   });
   const okCheck = await guardOk.check({ ttsEngineId: 'local-qwen3-tts-1.7b', sttModelId: 'gigaam-dev' });
   assert.equal(okCheck.allowed, true);
-  assert.equal(okCheck.projectedMb, 1773 + 2800);
+  assert.equal(okCheck.projectedMb, 1773 + 4608);
   assert.equal(okCheck.totalRamGb, 25.8);
   assert.equal(okCheck.fallbackEngineId, null);
 
@@ -193,7 +193,7 @@ test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recom
   assert.equal(danger.fallbackEngineId, 'browser-webspeech');
   assert.equal(danger.sttDowngradeSuggestion, 'parakeet-v3');
 
-  // Medium pressure where silero-v5 (200 MB) DOES fit: Ollama 6.5 GB + GigaAM 1773 + Qwen3-1.7B 2800 = 11073 > 10240
+  // Medium pressure where Silero fits but a large local MLX speaker will not.
   const medium = await guardPressure.check({ ttsEngineId: 'local-qwen3-tts-1.7b', sttModelId: 'gigaam-dev' });
   assert.equal(medium.allowed, false);
   assert.equal(medium.fallbackEngineId, 'local-silero-v5');
@@ -206,7 +206,7 @@ test('RamGuard derives a safe AI memory budget, probes Ollama /api/ps, and recom
   const offlineRes = await guardOffline.check({ ttsEngineId: 'local-qwen3-tts-0.6b', sttModelId: 'parakeet-v3' });
   assert.equal(offlineRes.allowed, true);
   assert.equal(offlineRes.ollamaReachable, false);
-  assert.equal(offlineRes.projectedMb, 592 + 1500);
+  assert.equal(offlineRes.projectedMb, 592 + 3328);
 });
 
 // ============================================================================
@@ -651,6 +651,8 @@ test('TtsRouter supports mid-call hot-swap, cloud->browser-webspeech fallback, a
 
 test('End-to-end Dual-Brain Voice Call via CallHttpController: partials, prewarm, System 1+2, barge-in keeping Deep alive, voice switch, cancel & dispose', async () => {
   const eventBus = new ProactiveEventBus();
+  const liveFrames = [];
+  eventBus.subscribe(frame => liveFrames.push(frame));
   const modelRouter = new ModelRouter();
   const store = new SqliteDendremStore({ dbPath: ':memory:' });
   const dendrem = new DendremService(store);
@@ -865,7 +867,8 @@ test('End-to-end Dual-Brain Voice Call via CallHttpController: partials, prewarm
   deepRelease();
   await new Promise(r => setTimeout(r, 30));
 
-  const eventsAfterDeep = eventBus.eventsSince(0);
+  const eventsAfterDeep = liveFrames;
+  assert.equal(eventBus.eventsSince(0).some(e => e.type === 'call.tts.chunk'), false);
   const eventTypes = new Set(eventsAfterDeep.map(e => e.type));
   assert.ok(eventTypes.has('call.started'));
   assert.ok(eventTypes.has('call.state'));
@@ -1032,7 +1035,7 @@ test('Voice Call v2: Local MLX VoiceDesign catalog, 429 cooldown meta, System-2 
 
   const mockRepository = {
     async getBot(id) {
-      return { id, name: 'Prime', role: 'chief_meta', capabilities: { mcpServers: ['telegram', 'github'] } };
+      return { id, name: 'Prime', role: 'chief_meta', governance: { budgets:{ maxWallClockMs:42000 } }, capabilities: { mcpServers: ['telegram', 'github'] } };
     },
     async saveCallRecord(rec) {
       savedCalls.push(rec);
@@ -1046,7 +1049,8 @@ test('Voice Call v2: Local MLX VoiceDesign catalog, 429 cooldown meta, System-2 
 
   const mockBotRunner = {
     jobsAnchor: {
-      async admit(_id, { runFn }) {
+      async admit(_id, { runFn, maxWallClockMs }) {
+        assert.equal(maxWallClockMs, 42000);
         return runFn({ parent: { id: 'anchor_call_1' }, signal: new AbortController().signal });
       },
     },

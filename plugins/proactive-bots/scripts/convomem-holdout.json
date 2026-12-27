@@ -1,0 +1,72 @@
+[
+  {
+    "file": "proof-change-72.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/a1d576f6-343c-40de-af9f-51aa07d61318_Returns__Exchanges_Coordinator.json",
+    "sha256": "e36c95f8c6af04e3a24810ef292aeb401cf6e8f3202f7a8040d96fced8972c4c"
+  },
+  {
+    "file": "proof-change-74.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/d8d3a5d2-7502-49f0-9f93-450f7eaa49db_Contract_and_Proposal_Specialist.json",
+    "sha256": "3766a9325d35580765c3bae260b34f09b7c3708e6e34709723525d9bc14d5d31"
+  },
+  {
+    "file": "proof-change-75.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/8288a257-85b2-4b84-a5a4-f430be3637cb_Customer_Training_Specialist.json",
+    "sha256": "4680adb6ebf7446b1d34ec58a8732c5087f7046b32caade8b46135483a4dc481"
+  },
+  {
+    "file": "proof-change-76.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/53c017a4-a4f6-4c03-bb43-97e01aff46c4_Freelance_Consultant.json",
+    "sha256": "e64e63137875e304c3ead510129ccf6bf098c4822d4c53d1ce2ab069597abb71"
+  },
+  {
+    "file": "proof-change-80.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/eb1983f0-5bda-46bb-8716-0bf3a8cc89e7_Customer_Health_Analyst.json",
+    "sha256": "b9f10e3786d2a7d455938e15d39717c44a9a79fb96674baaf18b123670ee9724"
+  },
+  {
+    "file": "proof-change-81.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/76cc3422-9597-4952-9127-e8d620596bd0_Field_Service_Technician.json",
+    "sha256": "a7c1af8314c3730fc608d16f6fc087abe4491835c94756977eaac8dbb5c91584"
+  },
+  {
+    "file": "proof-change-82.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/b482a694-e68b-4a52-8a51-9ae6353d70ac_Chief_Financial_Officer_CFO.json",
+    "sha256": "5a394869dd31f826fed7c5aa7aa37ff58ae89220654a47fa0d7f5232498a425e"
+  },
+  {
+    "file": "proof-change-84.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/af47b47b-ced2-40b5-89c8-2619aac7c7e6_Procurement_Manager.json",
+    "sha256": "e0349c7b2674087d379d002574f5aa4adaa347525351a749b7dab5fb9f01f5c5"
+  },
+  {
+    "file": "proof-change-88.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/d9cfa44a-d473-4ff7-a4fe-b0d11685679d_Customer_Marketing_Manager.json",
+    "sha256": "e59f00dcabdf5483314522398abd1d29f2dba560eba986d86f3a2a18dcebeffd"
+  },
+  {
+    "file": "proof-change-93.json",
+    "path": "core_benchmark/evidence_questions/changing_evidence/2_evidence/6b18c862-c2c8-473b-941e-b373721909e5_Head_of_Product.json",
+    "sha256": "fee8643417dd0ad082b352f119df208199f905532c817506f369758aecce5074"
+  },
+  {
+    "file": "proof-unknown-14.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/ae3c5cb1-9817-4b52-a35b-f73ffdb66ed9_Event_Planner.json",
+    "sha256": "bc082e95f5c8e3d863cf258f792407ce937399b02528de913283ebe99caf4e89"
+  },
+  {
+    "file": "proof-unknown-32.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/c27afe69-f0df-4a5b-ab61-993d6e817b68_Chief_Marketing_Officer_CMO.json",
+    "sha256": "6e03b17f6f118139b22ec23168763ae83990a78177ff8e4a4a356897455c9b19"
+  },
+  {
+    "file": "proof-unknown-49.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/7a76fa65-3f7a-4613-8e3c-c0e86f201ba4_VP_of_Sales.json",
+    "sha256": "a2fad064673380d61b7b25a7b329260998a80b31a834bbf1aa129c1d7b070213"
+  },
+  {
+    "file": "proof-unknown-82.json",
+    "path": "core_benchmark/evidence_questions/abstention_evidence/1_evidence/9c0f35c3-4c2f-4e63-b48e-14aba7a38891_Salesforce_Developer.json",
+    "sha256": "fe61b14f2208b55722671c98eff737435078761dd8b256ed80b17e8fd07942d6"
+  }
+]

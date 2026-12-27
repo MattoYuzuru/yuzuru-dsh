@@ -909,15 +909,24 @@ test('BotChatCanvas opens Auto before routes load and pins a model from the upda
     return plugin.BotChatCanvas({ bot: BOT_A, store, snap: store.getSnapshot(), t });
   };
 
+  // The fake hook table belongs to a single component. Only evaluate the
+  // switcher subtree here, so sibling state can't move into another component
+  // when the menu opens or closes. The React smoke test mounts the full chat.
+  const switcher = () => {
+    const [anchor] = collectNodes(render(), node => hasClass(node, 'dots-popover-anchor')
+      && node.children.some(child => hasClass(child, 'dots-model-chip')));
+    assert.ok(anchor);
+    return anchor;
+  };
   const [chip] = collectNodes(render(), n => hasClass(n, 'dots-model-chip'));
   assert.ok(flattenText(chip).includes('Auto'));
   chip.props.onClick();
-  assert.equal(renderWithComponents(render(), n => n.props.role === 'dialog').length, 1);
+  assert.equal(renderWithComponents(switcher(), n => n.props.role === 'dialog').length, 1);
   assert.equal(calls.length, 0);
 
   const route = { provider: 'test', model: 'alpha', label: 'Alpha', billing: 'SUB' };
   store.setState(prev => ({ ...prev, routing: { ...prev.routing, routes: [route] } }));
-  const [option] = renderWithComponents(render(), n => hasClass(n, 'dots-engine-opt'));
+  const [option] = renderWithComponents(switcher(), n => hasClass(n, 'dots-engine-opt'));
   assert.ok(flattenText(option).includes(route.label));
   option.props.onClick();
   await flushMicrotasks();
@@ -926,7 +935,7 @@ test('BotChatCanvas opens Auto before routes load and pins a model from the upda
   assert.equal(calls[0].action, 'pin');
   assert.equal(calls[0].target.provider, route.provider);
   assert.equal(calls[0].target.model, route.model);
-  assert.equal(renderWithComponents(render(), n => n.props.role === 'dialog').length, 0);
+  assert.equal(renderWithComponents(switcher(), n => n.props.role === 'dialog').length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -1098,6 +1107,33 @@ test('3c. MessageReplyQuote renders on optimistic & persisted messages, jumps sa
 // ---------------------------------------------------------------------------
 // 4. Optimistic & Typing Deduplication (No Duplicates, No Over-Deletion)
 // ---------------------------------------------------------------------------
+
+test('DeepDive excerpt stays out of optimistic state in both HTTP and stream orderings', async () => {
+  for (const streamFirst of [true, false]) {
+    const { plugin } = loadClientPluginWithHooks();
+    const deferred = createDeferred();
+    let seen;
+    const { store } = createBootstrappedStore(plugin, { fetchImpl: (_url, init) => {
+      seen = JSON.parse(init.body);
+      return deferred.promise;
+    } });
+    const text = 'Synthetic one-use window detail';
+    const send = store.triggerBot(BOT_A.id, { contextSource: 'deepdive', shareId: 'once', promptOverride: text });
+    assert.equal(seen.async, true);
+    assert.equal(seen.promptOverride, text);
+    assert.equal(seen.shareId, 'once');
+    assert.equal(JSON.stringify(store.getSnapshot()).includes(text), false);
+    assert.equal(store._pendingOptimisticByBot.get(BOT_A.id)?.size ?? 0, 0);
+    const userMessage = { id: 'm-window', role:'user', botId:BOT_A.id, text:'DeepDive · local excerpt',
+      metadata:{source:'deepdive',localOnly:true}, createdAt:new Date().toISOString() };
+    if (streamFirst) store.applyFrame({ type:'chat.message', payload:userMessage });
+    deferred.resolve(createJsonResponse({ok:true,accepted:true,runId:'r-window',userMessage},{status:202}));
+    await send;
+    if (!streamFirst) store.applyFrame({ type:'chat.message', payload:userMessage });
+    assert.deepEqual(Array.from(store.getSnapshot().chatMessagesByBot[BOT_A.id],m => m.text), [userMessage.text]);
+    store.dispose();
+  }
+});
 
 test('4a. Stream chat.message arriving BEFORE HTTP 202 reconciles single optimistic bubble with zero duplicate', async () => {
   const { plugin } = loadClientPluginWithHooks();
@@ -2058,4 +2094,20 @@ test('9d. Accessibility & helper edge cases: MessageReplyQuote aria-label includ
   });
   assert.ok(btn.props['aria-label'].includes('Prime'), 'accessible name must include replied author');
   assert.ok(btn.props['aria-label'].includes('Deploy checklist'), 'accessible name must include quoted text');
+});
+
+test('a blocked or unconfirmed model change keeps the confirmed choice and explains the issue', async () => {
+  const { plugin } = loadClientPluginWithHooks();
+  const body = { botId: BOT_A.id, action: 'pin', target: { provider: 'example', model: 'alpha', reasoningEffort: 'off' } };
+  for (const [result, message] of [
+    [{ ok: false, action: 'blocked_preflight', policy: { pinnedRoute: body.target } }, /cost limit/i],
+    [{ ok: false, action: 'blocked_route', policy: { pinnedRoute: body.target } }, /access/i],
+    [{ ok: true }, /confirmed/i],
+  ]) {
+    const { store } = createBootstrappedStore(plugin, { fetchImpl: async () => createJsonResponse(result) });
+    const initial = store.state.bots[0].modelRouting;
+    await assert.rejects(store.switchRouting(body), message);
+    assert.equal(store.state.bots[0].modelRouting, initial);
+    assert.notEqual(store.state.toast?.tone, 'success');
+  }
 });

@@ -28,13 +28,15 @@ import {
   SecurityInvariantError,
 } from '../shared/errors.js';
 import {
-  computeDeterministicEmbedding,
-  cosineSimilarity,
   sha256Hex,
 } from '../shared/hash.js';
 
+import { forgetGraphRecords, hardForget, retractEdges } from './memory-lineage.js';
+import { deadlineSlot } from './named-deadline.js';
+
 const FUNCTIONAL_EXCLUSIVE_RELATIONS = new Set([
-  'prefers',
+  'name_is',
+  'studies_at',
   'lives_in',
   'works_at',
   'timezone_is',
@@ -88,7 +90,7 @@ export function computeActrRetrieval({
 export function visibleInPrompt(record) {
   if (!record || typeof record !== 'object') return false;
   if (record.trustTier === 'T2_PROPOSED') return false;
-  if (record.status === 'proposed' || record.status === 'retracted') return false;
+  if (record.status === 'proposed' || record.status === 'retracted' || record.status === 'disputed' || record.expiredAt) return false;
   if (record.revokedBy) return false;
   if (record.validTo) return false;
   if (record.compartment === 'SECRET_NO_MEMORY') return false;
@@ -130,30 +132,67 @@ export function assertPromotionAllowed(record, targetKind, { humanExplicitOverri
 export class DendremService {
   /**
    * @param {import('../storage/sqlite-dendrem-store.js').SqliteDendremStore} store
-   * @param {{ clock?: () => Date, auditLedger?: object }} [options]
+   * @param {{ clock?: () => Date, auditLedger?: object, repository?: object | null }} [options]
    */
-  constructor(store, { clock = () => new Date(), auditLedger = null } = {}) {
+  constructor(store, { clock = () => new Date(), auditLedger = null, repository = null } = {}) {
     this.store = store;
     this.clock = clock;
     this.auditLedger = auditLedger;
-    this._botPolicies = new Map(); // botId -> { allowedCompartments, lifeGraphReadSlices, isOwner }
+    this.repository = repository;
+    this._botPolicies = new Map(); // botId -> { allowedCompartments, lifeGraphReadSlices, crossBotReadGrants, isOwner }
   }
 
-  registerBotAccessProfile(botId, { allowedCompartments = ['PUBLIC', 'INTERNAL'], lifeGraphReadSlices = [], isOwner = false } = {}) {
+  registerBotAccessProfile(botId, { allowedCompartments = ['PUBLIC', 'INTERNAL'], lifeGraphReadSlices = null, crossBotReadGrants = null, isOwner = false } = {}) {
     this._botPolicies.set(botId, {
       allowedCompartments: new Set(allowedCompartments),
-      lifeGraphReadSlices: new Set(lifeGraphReadSlices),
+      lifeGraphReadSlices: lifeGraphReadSlices ? new Set(lifeGraphReadSlices) : null,
+      crossBotReadGrants: Array.isArray(crossBotReadGrants) ? new Set(crossBotReadGrants) : null,
       isOwner: Boolean(isOwner),
     });
   }
 
+  _hasActiveGrantForRecord(botId, record, registered) {
+    const recordBotId = record.provenance?.botId ?? record.botId ?? null;
+    if (!recordBotId || recordBotId === botId) return false;
+    const nowMs = this.clock().getTime();
+
+    // 1. Check persisted SQLite cross_bot_grants
+    if (typeof this.store?.listGrantsRaw === 'function') {
+      const grants = this.store.listGrantsRaw({ requesterBotId: botId, targetBotId: recordBotId });
+      for (const g of grants) {
+        if (g.revoked) continue;
+        if (g.expiresAt && Date.parse(g.expiresAt) <= nowMs) continue;
+        if (g.scope === 'one_shot' && g.usedCount >= 1) continue;
+        const comps = new Set(g.allowedCompartments ?? ['PUBLIC', 'INTERNAL']);
+        comps.delete('SECRET_NO_MEMORY');
+        if (!comps.has(record.compartment)) continue;
+        const slices = Array.isArray(g.lifeGraphSlices) ? g.lifeGraphSlices : [];
+        if (record.domainSlice && record.compartment !== 'PUBLIC') {
+          if (!slices.includes('*') && !slices.includes(record.domainSlice)) continue;
+        }
+        return true;
+      }
+    }
+
+    // 2. Check manifest-derived crossBotReadGrants when registered
+    if (registered?.crossBotReadGrants && (registered.crossBotReadGrants.has(recordBotId) || registered.crossBotReadGrants.has('*'))) {
+      if (registered.allowedCompartments?.has(record.compartment)) {
+        if (!registered.lifeGraphReadSlices || !record.domainSlice || registered.lifeGraphReadSlices.has('*')
+          || registered.lifeGraphReadSlices.has(record.domainSlice) || record.compartment === 'PUBLIC') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /**
    * Unified DAO-level `canRead(requester, record)` guard enforced across:
-   *  - search (FTS5 + 2-table vector)
+   *  - search (FTS5 + 2-table vector + 2-hop PPR)
    *  - 2-hop graph traversal
    *  - direct ID fetches (`getEntityById`, `getEdgeById`)
    *
-   * `requester` can be `'user'` (owner), a `botId` string, or `{ botId, allowedCompartments?, lifeGraphReadSlices?, isOwner?, isCloudSync? }`.
+   * `requester` can be `'user'` (owner), a `botId` string, or `{ botId, allowedCompartments?, lifeGraphReadSlices?, crossBotReadGrants?, isOwner?, isCloudSync? }`.
    */
   canRead(requester, record) {
     if (!record) return false;
@@ -184,27 +223,35 @@ export class DendremService {
     const readSlices = requester?.lifeGraphReadSlices
       ? new Set(requester.lifeGraphReadSlices)
       : (registered?.lifeGraphReadSlices ?? null);
+    const reqGrants = Array.isArray(requester?.crossBotReadGrants)
+      ? new Set(requester.crossBotReadGrants)
+      : registered?.crossBotReadGrants ?? null;
 
-    // Check compartment clearance (explicit membership OR max rank check if maxCompartment set)
+    let ownOk = true;
     if (!allowedCompartments.has(record.compartment)) {
-      // Also allow if requester specified a maxCompartment higher than record compartment
       if (requester?.maxCompartment) {
         const maxRank = COMPARTMENT_RANK[requester.maxCompartment] ?? -1;
         const recRank = COMPARTMENT_RANK[record.compartment] ?? 99;
-        if (recRank > maxRank) return false;
+        if (recRank > maxRank) ownOk = false;
       } else {
-        return false;
+        ownOk = false;
       }
     }
 
-    // Check domain slice if configured and non-empty
-    if (readSlices && readSlices.size > 0 && record.domainSlice && !readSlices.has('*')) {
+    if (ownOk && readSlices && record.domainSlice && !readSlices.has('*')) {
       if (!readSlices.has(record.domainSlice) && record.compartment !== 'PUBLIC') {
-        return false;
+        ownOk = false;
       }
     }
 
-    return true;
+    if (ownOk) return true;
+
+    // Cross-bot grant fallback (unifies cross_bot_grants + memoryScope.crossBotReadGrants + lifeGraphSlices)
+    return this._hasActiveGrantForRecord(botId, record, {
+      allowedCompartments,
+      lifeGraphReadSlices: readSlices,
+      crossBotReadGrants: reqGrants,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -212,7 +259,15 @@ export class DendremService {
   // ---------------------------------------------------------------------------
 
   upsertEntity(rawInput, { caller = 'agent', actor = 'bot_worker', botId = 'system' } = {}) {
+    return this.store._runInTransaction(() => this._writeEntity(rawInput, { caller, actor, botId }));
+  }
+
+  _writeEntity(rawInput, { caller, actor, botId }) {
     const now = this.clock();
+    if (caller !== 'user' && rawInput?.trustTier === 'T0_USER_EXPLICIT') {
+      throw new SecurityInvariantError('Only explicit user input may create T0 memory');
+    }
+    rawInput = { ...rawInput, id: String(rawInput?.id ?? '').trim() };
     const contentHash = sha256Hex(`${rawInput?.canonicalName ?? ''}|${rawInput?.summary ?? ''}`);
 
     // Anti-zombie tombstone check
@@ -244,6 +299,8 @@ export class DendremService {
 
     const entity = validateLifeGraphEntity({
       ...rawInput,
+      provenance: caller === 'user' && rawInput?.provenance?.length
+        ? rawInput.provenance : [{ botId, observedAt: now.toISOString(), sourceKind: actor }],
       trustTier: rawInput?.trustTier ?? (caller === 'user' ? 'T0_USER_EXPLICIT' : 'T2_PROPOSED'),
       status: rawInput?.status ?? (caller === 'user' ? 'confirmed' : 'proposed'),
     }, { now });
@@ -255,7 +312,7 @@ export class DendremService {
       compartment: entity.compartment,
       trustTier: entity.trustTier,
       tainted: entity.tainted,
-      payload: entity,
+      payload: { id: entity.id, revision: entity.revision, kind: entity.kind },
     });
 
     this.store.upsertEntity(entity);
@@ -281,11 +338,19 @@ export class DendremService {
    *     `revokedBy = newEdge.id`, `validTo = now`, `expiredAt = now`, `status = 'retracted'`,
    *     and sets `newEdge.supersedesId = oldEdge.id`.
    *  4. **DEDUP SECOND** (only if NO contradiction was found):
-   *     Near-duplicate (`>= 0.85` cosine OR exact `(from, to, relation, polarity)`) merges via
+   *     Exact same fact and trust boundary merge via
    *     NOOP reinforcement (`proofCount++`, `accessCount++`), preserving `tainted` (`No Taint Laundering`).
    */
   upsertEdge(rawInput, { caller = 'agent', actor = 'bot_worker', botId = 'system', dedupThreshold = 0.85 } = {}) {
+    return this.store._runInTransaction(() => this._writeEdge(rawInput, { caller, actor, botId, dedupThreshold }));
+  }
+
+  _writeEdge(rawInput, { caller, actor, botId, dedupThreshold }) {
     const now = this.clock();
+    if (caller !== 'user' && rawInput?.trustTier === 'T0_USER_EXPLICIT') {
+      throw new SecurityInvariantError('Only explicit user input may create T0 memory');
+    }
+    rawInput = { ...rawInput, id: String(rawInput?.id ?? '').trim() };
     const nowIso = now.toISOString();
     const contentHash = sha256Hex(`${rawInput?.fromEntityId ?? ''}|${rawInput?.relation ?? ''}|${rawInput?.toEntityId ?? ''}|${rawInput?.summaryText ?? ''}`);
 
@@ -312,18 +377,30 @@ export class DendremService {
 
     const candidate = validateLifeGraphEdge({
       ...rawInput,
+      provenance: caller === 'user' && rawInput?.provenance
+        ? { ...rawInput.provenance, botId: botId === 'system' ? rawInput.provenance.botId ?? botId : botId }
+        : {
+          botId, observedAt: nowIso,
+          sourceKind: ['voice_call_user', 'model_proposal'].includes(rawInput.provenance?.sourceKind)
+            ? rawInput.provenance.sourceKind : actor,
+          runId: rawInput.provenance?.runId ?? null, episodicId: rawInput.provenance?.episodicId ?? null,
+        },
       trustTier: rawInput?.trustTier ?? (caller === 'user' ? 'T0_USER_EXPLICIT' : 'T2_PROPOSED'),
       status: rawInput?.status ?? (caller === 'user' ? 'confirmed' : 'proposed'),
     }, { now });
 
+    if (this.store.isTombstoned(candidate.fromEntityId) || this.store.isTombstoned(candidate.toEntityId)) {
+      throw new PolicyDeniedError('Cannot reference a forgotten entity');
+    }
     // Fetch existing ACTIVE edges on the same subject + relation (or exclusivityKey)
     const activePeers = this.store.listEdgesRaw({
       fromEntityId: candidate.fromEntityId,
+      relation: candidate.exclusivityKey || candidate.supersedesId ? null : candidate.relation,
       includeRevoked: false,
-    }).filter(e =>
-      e.relation === candidate.relation
-      || (candidate.exclusivityKey && e.exclusivityKey && e.exclusivityKey === candidate.exclusivityKey),
-    );
+    }).filter(e => e.id !== candidate.id && (
+      e.relation === candidate.relation || e.id === candidate.supersedesId
+      || (candidate.exclusivityKey && e.exclusivityKey === candidate.exclusivityKey)
+    ));
 
     // STEP 1: Contradiction Detection BEFORE Dedup!
     const contradicted = [];
@@ -334,14 +411,23 @@ export class DendremService {
     }
 
     if (contradicted.length > 0) {
+      // A late completed run can arrive after a more recent owner correction.
+      // Keep that correction and roll back the stale candidate's entity too.
+      if (caller === 'user' && candidate.provenance.sourceKind === 'user_chat'
+          && contradicted.some(old => old.trustTier === 'T0_USER_EXPLICIT'
+            && old.provenance.sourceKind === 'user_chat'
+            && [old.validFrom, old.provenance.lastSeenAt].some(at => Date.parse(at) > Date.parse(candidate.validFrom)))) {
+        throw new PolicyDeniedError('A newer owner observation supersedes this turn', { staleObservation: true });
+      }
       // Agent proposals must not retract trusted records; keep them pending for owner confirmation.
-      if (caller !== 'user') {
+      if (caller !== 'user' || candidate.status === 'proposed' || candidate.trustTier === 'T2_PROPOSED' || candidate.tainted) {
         const trustedContradictions = contradicted.filter(e => e.trustTier !== 'T2_PROPOSED' || e.status === 'confirmed');
         if (trustedContradictions.length > 0) {
           const pendingEdge = validateLifeGraphEdge({
             ...candidate,
             id: existingById ? undefined : candidate.id,
             supersedesId: null,
+            status: 'proposed', trustTier: 'T2_PROPOSED',
           }, { now });
           this.store.appendForensicEvent({
             actor,
@@ -350,7 +436,7 @@ export class DendremService {
             compartment: pendingEdge.compartment,
             trustTier: pendingEdge.trustTier,
             tainted: pendingEdge.tainted,
-            payload: { newEdge: pendingEdge, blockedContradictionIds: trustedContradictions.map(e => e.id) },
+            payload: { id: pendingEdge.id, blockedContradictionIds: trustedContradictions.map(e => e.id) },
           });
           this.store.upsertEdge(pendingEdge);
           this.store.upsertWarmVector({
@@ -364,21 +450,8 @@ export class DendremService {
           return { outcome: 'proposed_pending_confirmation', edge: pendingEdge, revokedIds: [], blockedContradictionIds: trustedContradictions.map(e => e.id) };
         }
       }
-      const revokedIds = [];
-      for (const oldEdge of contradicted) {
-        const revokedOld = {
-          ...oldEdge,
-          revokedBy: candidate.id,
-          validTo: nowIso,
-          expiredAt: nowIso,
-          status: 'retracted',
-          revision: oldEdge.revision + 1,
-          updatedAt: nowIso,
-        };
-        this.store.upsertEdge(revokedOld);
-        this.store.db.prepare('DELETE FROM warm_vectors WHERE record_id = ?').run(oldEdge.id);
-        revokedIds.push(oldEdge.id);
-      }
+      const revokedIds = contradicted.map(edge => edge.id);
+      retractEdges(this.store, contradicted, nowIso, candidate);
 
       const supersedingEdge = {
         ...candidate,
@@ -392,7 +465,7 @@ export class DendremService {
         compartment: supersedingEdge.compartment,
         trustTier: supersedingEdge.trustTier,
         tainted: supersedingEdge.tainted,
-        payload: { newEdge: supersedingEdge, revokedIds },
+        payload: { id: supersedingEdge.id, revokedIds },
       });
 
       this.store.upsertEdge(supersedingEdge);
@@ -409,19 +482,24 @@ export class DendremService {
     }
 
     // STEP 2: Near-Duplicate NOOP Reinforcement (only when NOT a contradiction)
-    const candVec = computeDeterministicEmbedding(`${candidate.relation} ${candidate.summaryText}`);
+    // Exact evidence identity matters for negation, numbers and dates. A
+    // high score from the small lexical hash alone cannot merge different facts.
     for (const existing of activePeers) {
+      if (candidate.trustTier !== existing.trustTier || candidate.compartment !== existing.compartment
+        || candidate.syncPolicy !== existing.syncPolicy || candidate.domainSlice !== existing.domainSlice
+        || existing.status !== candidate.status || candidate.tainted !== existing.tainted) continue;
+      if (candidate.provenance?.sourceKind === 'user_chat' && existing.toEntityId !== candidate.toEntityId) continue;
       const exactTriple = existing.toEntityId === candidate.toEntityId
         && existing.relation === candidate.relation
         && existing.polarity === candidate.polarity;
-      const existVec = computeDeterministicEmbedding(`${existing.relation} ${existing.summaryText}`);
-      const sim = cosineSimilarity(candVec, existVec);
-
       // Agent proposals cannot reinforce/mutate trusted records either; insert a new pending proposal.
       if (caller !== 'user' && (existing.trustTier !== 'T2_PROPOSED' || existing.status === 'confirmed')) continue;
-      if (exactTriple || (existing.polarity === candidate.polarity && sim >= dedupThreshold)) {
+      if (exactTriple || (existing.polarity === candidate.polarity && dedupThreshold <= 1
+        && candidate.summaryText.trim().toLowerCase() === existing.summaryText.trim().toLowerCase())) {
         const reinforced = {
           ...existing,
+          provenance: { ...existing.provenance, lastSeenAt: candidate.provenance.sourceKind === 'user_chat'
+            ? [existing.provenance.lastSeenAt, existing.validFrom, candidate.validFrom].filter(Boolean).sort().at(-1) : nowIso },
           proofCount: existing.proofCount + 1,
           accessCount: existing.accessCount + 1,
           confidence: Math.min(1, Math.max(existing.confidence, candidate.confidence) + 0.03),
@@ -444,7 +522,7 @@ export class DendremService {
       compartment: candidate.compartment,
       trustTier: candidate.trustTier,
       tainted: candidate.tainted,
-      payload: candidate,
+      payload: { id: candidate.id, revision: candidate.revision },
     });
 
     this.store.upsertEdge(candidate);
@@ -461,30 +539,23 @@ export class DendremService {
   }
 
   _isContradiction(existing, candidate) {
-    // 1. Opposite polarity on the same (from, relation, to)
-    if (existing.toEntityId === candidate.toEntityId && existing.polarity !== candidate.polarity) {
-      return true;
-    }
-    // 2. Explicit negation/reversal language targeting same subject+relation (even when summary wording is very similar!)
-    const candNeg = NEGATION_RE.test(candidate.summaryText);
-    const existNeg = NEGATION_RE.test(existing.summaryText);
-    if (candNeg !== existNeg && existing.relation === candidate.relation) {
-      return true;
-    }
-    // 3. Different target on an exclusive/functional relation or shared exclusivityKey
-    if (existing.toEntityId !== candidate.toEntityId) {
-      if (candidate.exclusivityKey && existing.exclusivityKey === candidate.exclusivityKey) {
-        return true;
-      }
-      if (FUNCTIONAL_EXCLUSIVE_RELATIONS.has(candidate.relation.toLowerCase())) {
-        return true;
-      }
-    }
-    // 4. Explicit caller override requesting replacement of a specific edge
-    if (candidate.supersedesId && candidate.supersedesId === existing.id) {
-      return true;
-    }
-    return false;
+    if (candidate.supersedesId === existing.id) return true;
+    const sameTarget = existing.toEntityId === candidate.toEntityId;
+    const legacy = !existing.exclusivityKey && existing.relation === 'academic_event'
+      && candidate.relation === 'academic_event' && candidate.exclusivityKey?.startsWith('deadline:')
+      && existing.provenance?.sourceKind === 'user_chat' && existing.trustTier === 'T0_USER_EXPLICIT';
+    const slot = legacy ? deadlineSlot(existing.summaryText) : existing.exclusivityKey;
+    const sameSlot = candidate.exclusivityKey && slot === candidate.exclusivityKey;
+    if ((sameTarget || sameSlot) && existing.polarity !== candidate.polarity) return true;
+    if (sameSlot && (!sameTarget || candidate.relation !== existing.relation)) return true;
+    if (existing.relation !== candidate.relation) return false;
+    if (!sameTarget && FUNCTIONAL_EXCLUSIVE_RELATIONS.has(candidate.relation.toLowerCase())) return true;
+    // Negating one fact cannot revoke every other fact about the user.
+    if (NEGATION_RE.test(candidate.summaryText) === NEGATION_RE.test(existing.summaryText)) return false;
+    if (sameTarget) return true;
+    if (candidate.relation !== 'prefers') return false;
+    const previousObject = existing.summaryText.replace(/^.*?\bprefers?\s+/i, '').toLowerCase().trim();
+    return previousObject.length > 2 && candidate.summaryText.toLowerCase().includes(previousObject);
   }
 
   /**
@@ -496,6 +567,9 @@ export class DendremService {
     if (kind === 'entity') {
       const entity = this.store.getEntityRaw(recordId);
       if (!entity) throw new NotFoundError(`Entity not found: ${recordId}`);
+      if (entity.trustTier !== 'T2_PROPOSED' || entity.revokedBy || entity.validTo || entity.expiredAt) {
+        throw new PolicyDeniedError('Only a current proposal can be confirmed');
+      }
       const updated = {
         ...entity,
         trustTier: 'T2_CONFIRMED',
@@ -517,6 +591,9 @@ export class DendremService {
 
     const edge = this.store.getEdgeRaw(recordId);
     if (!edge) throw new NotFoundError(`Edge not found: ${recordId}`);
+    if (edge.trustTier !== 'T2_PROPOSED' || edge.revokedBy || edge.validTo || edge.expiredAt) {
+      throw new PolicyDeniedError('Only a current proposal can be confirmed');
+    }
     const updated = {
       ...edge,
       trustTier: 'T2_CONFIRMED',
@@ -595,7 +672,7 @@ export class DendremService {
   }
 
   /**
-   * Hybrid Retrieval (FTS5 + 2-Table SQL Vector Rescoring + Frozen Sigmoid ACT-R)
+   * Hybrid Retrieval (FTS5 + un-gated 2-Table Vector + RRF k=60 + 2-hop PPR + Frozen Sigmoid ACT-R)
    * with unified `canRead()` DAO guard and physical `visibleInPrompt()` quarantine.
    */
   search(requester, query, {
@@ -603,20 +680,196 @@ export class DendremService {
     promptOnly = true,
     includeRevokedHistory = false,
     now = this.clock(),
+    isLocalRoute = true,
+    exclusivityKey = null,
+    enablePpr = true,
   } = {}) {
-    const ftsHits = this.store.searchEdgesFts(query, { limit: limit * 3, includeRevoked: includeRevokedHistory });
-    const vecHits = this.store.searchEdgeVectorsTwoTable(query, { limit: limit * 3, includeRevoked: includeRevokedHistory });
+    const cap = Math.max(0, Math.min(100, Math.trunc(Number(limit) || 0)));
+    if (!cap) return [];
+    const botId = typeof requester === 'string' ? requester : requester?.botId;
+    const policy = this._botPolicies.get(botId);
+    const owner = requester === 'user' || requester?.isOwner === true;
+    const baseAllowed = [...(requester?.allowedCompartments ?? policy?.allowedCompartments ?? ['PUBLIC', 'INTERNAL'])];
+    const baseSlices = requester?.lifeGraphReadSlices ?? policy?.lifeGraphReadSlices;
+
+    // Expand SQL prefilter compartments/slices only for active cross_bot_grants when not owner
+    let sqlAllowed = owner || requester?.maxCompartment ? null : [...baseAllowed];
+    let sqlSlices = !owner && baseSlices ? [...baseSlices] : null;
+    if (!owner && botId && typeof this.store?.listGrantsRaw === 'function') {
+      const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+      const activeGrants = this.store.listGrantsRaw({ requesterBotId: botId }).filter(g =>
+        !g.revoked && (!g.expiresAt || Date.parse(g.expiresAt) > nowMs) && !(g.scope === 'one_shot' && g.usedCount >= 1));
+      if (activeGrants.length > 0) {
+        if (sqlAllowed) {
+          const compSet = new Set(sqlAllowed);
+          for (const g of activeGrants) {
+            for (const c of g.allowedCompartments ?? []) {
+              if (c !== 'SECRET_NO_MEMORY') compSet.add(c);
+            }
+          }
+          sqlAllowed = [...compSet];
+        }
+        if (sqlSlices && !sqlSlices.includes('*')) {
+          const sliceSet = new Set(sqlSlices);
+          for (const g of activeGrants) {
+            for (const s of g.lifeGraphSlices ?? []) sliceSet.add(s);
+          }
+          sqlSlices = [...sliceSet];
+        }
+      }
+    }
+
+    const asOfIso = new Date(now).toISOString();
+    const queryStr = String(query ?? '').trim();
+    const automaticBotId = requester?.automaticRecall === true ? requester.botId : null;
+    const filterOpts = {
+      includeRevoked: includeRevokedHistory && !promptOnly,
+      allowedCompartments: sqlAllowed,
+      readSlices: sqlSlices,
+      automaticBotId,
+      isLocalRoute,
+      promptOnly,
+      exclusivityKey,
+      asOf: asOfIso,
+    };
+
+    const ftsHits = this.store.searchEdgesFts(query, {
+      ...filterOpts,
+      limit: cap * 4,
+      recentIfEmpty: !queryStr,
+    });
+    // Un-gated dense vector scan (two-phase: aligned view / top-K IDs first, hydrate JSON only for winners)
+    const vecHits = queryStr
+      ? this.store.searchEdgeVectorsTwoTable(query, {
+          ...filterOpts,
+          limit: cap * 4,
+        })
+      : [];
 
     const byId = new Map();
+    const groupKey = e => `${e.compartment || 'INTERNAL'}::${e.syncPolicy || 'cloud_mirror'}`;
+    const ftsGroupRank = new Map();
     for (const h of ftsHits) {
-      byId.set(h.edge.id, { edge: h.edge, ftsScore: h.ftsScore, vectorScore: 0 });
+      const gk = groupKey(h.edge);
+      const r = (ftsGroupRank.get(gk) ?? 0) + 1;
+      ftsGroupRank.set(gk, r);
+      byId.set(h.edge.id, { edge: h.edge, ftsScore: h.ftsScore, vectorScore: 0, rankFts: r, rankVec: 0, pprScore: 0 });
     }
+    const vecGroupRank = new Map();
     for (const h of vecHits) {
+      const gk = groupKey(h.edge);
+      const r = (vecGroupRank.get(gk) ?? 0) + 1;
+      vecGroupRank.set(gk, r);
       const prev = byId.get(h.edge.id);
       if (prev) {
         prev.vectorScore = h.vectorScore;
+        prev.rankVec = r;
       } else {
-        byId.set(h.edge.id, { edge: h.edge, ftsScore: 0, vectorScore: h.vectorScore });
+        byId.set(h.edge.id, { edge: h.edge, ftsScore: 0, vectorScore: h.vectorScore, rankFts: 0, rankVec: r, pprScore: 0 });
+      }
+    }
+
+    // Reciprocal Rank Fusion (k = 60) inside identical (compartment, syncPolicy) boundaries
+    const RRF_K = 60;
+    const MAX_RRF = 2 / (RRF_K + 1);
+    for (const item of byId.values()) {
+      const rrf = (item.rankFts > 0 ? 1 / (RRF_K + item.rankFts) : 0)
+        + (item.rankVec > 0 ? 1 / (RRF_K + item.rankVec) : 0);
+      item.rrfScore = rrf / MAX_RRF;
+    }
+
+    // 2-hop weighted Personalized PageRank (PPR) over active life_edges + memory_evidence
+    // Degree-capped <= 32 neighbors/seed, canRead + visibleInPrompt gated at every hop.
+    if (enablePpr && queryStr && !exclusivityKey && byId.size > 0
+        && typeof this.store?.listIncidentEdgesBounded === 'function') {
+      const seeds = [...byId.values()]
+        .filter(item => item.ftsScore > 0 || item.vectorScore >= 0.25)
+        .sort((a, b) => b.rrfScore - a.rrfScore)
+        .slice(0, 8);
+      if (seeds.length > 0) {
+        const entityMass = new Map();
+        const edgeMass = new Map();
+        const seedEntitySet = new Set();
+        const autoAllowed = (edge) => {
+          if (!automaticBotId) return true;
+          if (['PUBLIC', 'INTERNAL'].includes(edge.compartment)) return true;
+          const src = edge.provenance;
+          if (!src?.sourceKind || ['user_chat', 'voice_call_user', 'model_proposal'].includes(src.sourceKind)) {
+            return src?.botId === automaticBotId;
+          }
+          return true;
+        };
+        const edgeAllowed = (edge) =>
+          edge && this.canRead(requester, edge) && (!promptOnly || visibleInPrompt(edge)) && autoAllowed(edge);
+
+        for (const seed of seeds) {
+          const e = seed.edge;
+          if (!edgeAllowed(e)) continue;
+          const seedW = Math.max(0.1, seed.rrfScore);
+          if (e.toEntityId && e.toEntityId !== 'ent_user_self') {
+            entityMass.set(e.toEntityId, (entityMass.get(e.toEntityId) ?? 0) + seedW);
+            seedEntitySet.add(e.toEntityId);
+          }
+          if (e.fromEntityId && e.fromEntityId !== 'ent_user_self') {
+            entityMass.set(e.fromEntityId, (entityMass.get(e.fromEntityId) ?? 0) + seedW * 0.7);
+            seedEntitySet.add(e.fromEntityId);
+          }
+          // Evidence co-occurrence hop (HippoRAG 2 passage bridge)
+          if (typeof this.store.listEvidenceCooccurringEdges === 'function') {
+            const coEdges = this.store.listEvidenceCooccurringEdges(e.id, { ...filterOpts, limit: 32 });
+            for (const co of coEdges) {
+              if (!edgeAllowed(co)) continue;
+              const nextEnt = co.toEntityId !== 'ent_user_self' ? co.toEntityId : co.fromEntityId;
+              const w = seedW * 0.5 * Math.max(0.1, co.weight ?? 0.5);
+              edgeMass.set(co.id, { edge: co, mass: (edgeMass.get(co.id)?.mass ?? 0) + w });
+              if (nextEnt && nextEnt !== 'ent_user_self') {
+                entityMass.set(nextEnt, (entityMass.get(nextEnt) ?? 0) + w);
+              }
+            }
+          }
+        }
+
+        // 2 hops of weighted PPR from active non-hub entities
+        let frontier = [...entityMass.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+        const damping = 0.85;
+        for (let hop = 0; hop < 2 && frontier.length > 0; hop++) {
+          const nextFrontier = new Map();
+          for (const [entId, mass] of frontier) {
+            const neighbors = this.store.listIncidentEdgesBounded(entId, { ...filterOpts, limit: 32 });
+            const validNeighbors = neighbors.filter(edgeAllowed);
+            if (validNeighbors.length === 0) continue;
+            const totalW = validNeighbors.reduce((s, ne) => s + Math.max(0.05, ne.weight ?? 0.5), 0);
+            for (const ne of validNeighbors) {
+              const frac = Math.max(0.05, ne.weight ?? 0.5) / totalW;
+              const flow = damping * mass * frac;
+              const prevEdge = edgeMass.get(ne.id);
+              edgeMass.set(ne.id, { edge: ne, mass: (prevEdge?.mass ?? 0) + flow });
+              const otherEnt = ne.fromEntityId === entId ? ne.toEntityId : ne.fromEntityId;
+              if (otherEnt && otherEnt !== 'ent_user_self' && !seedEntitySet.has(otherEnt)) {
+                nextFrontier.set(otherEnt, (nextFrontier.get(otherEnt) ?? 0) + flow);
+              }
+            }
+          }
+          frontier = [...nextFrontier.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+        }
+
+        let maxPpr = 0;
+        for (const { mass } of edgeMass.values()) {
+          if (mass > maxPpr) maxPpr = mass;
+        }
+        if (maxPpr > 0) {
+          for (const { edge, mass } of edgeMass.values()) {
+            const normPpr = mass / maxPpr;
+            const existing = byId.get(edge.id);
+            if (existing) {
+              existing.pprScore = normPpr;
+            } else if (normPpr >= 0.08) {
+              byId.set(edge.id, {
+                edge, ftsScore: 0, vectorScore: 0, rrfScore: 0, pprScore: normPpr,
+              });
+            }
+          }
+        }
       }
     }
 
@@ -626,7 +879,9 @@ export class DendremService {
     for (const item of byId.values()) {
       const edge = item.edge;
       if (!this.canRead(requester, edge)) continue;
-      if (promptOnly && !visibleInPrompt(edge)) continue;
+      if (promptOnly && (!visibleInPrompt(edge) || Date.parse(edge.validFrom) > nowMs)) continue;
+      // Drop weak hash-only collisions unless confirmed by FTS, decent cosine, or PPR mass
+      if (queryStr && item.ftsScore === 0 && item.vectorScore < 0.12 && item.pprScore < 0.08) continue;
 
       const lastMs = Date.parse(edge.lastAccessedAt ?? edge.updatedAt ?? edge.createdAt);
       const elapsedSeconds = Math.max(0, (nowMs - (Number.isFinite(lastMs) ? lastMs : nowMs)) / 1000);
@@ -636,22 +891,34 @@ export class DendremService {
         elapsedSeconds,
       });
 
-      const lexicalWeight = item.ftsScore > 0 ? 0.45 * item.ftsScore : 0;
-      const vectorWeight = 0.35 * item.vectorScore;
-      const actrWeight = 0.20 * actr.retrievalProb;
-      const score = Number(((lexicalWeight + vectorWeight + actrWeight) * (0.5 + 0.5 * edge.confidence)).toFixed(6));
+      const lexicalWeight = item.ftsScore > 0 ? 0.35 * item.ftsScore : 0;
+      const vectorWeight = 0.25 * item.vectorScore;
+      const rrfWeight = 0.15 * (item.rrfScore ?? 0);
+      const pprWeight = 0.10 * (item.pprScore ?? 0);
+      const actrWeight = 0.15 * actr.retrievalProb;
+      const score = Number(((lexicalWeight + vectorWeight + rrfWeight + pprWeight + actrWeight) * (0.5 + 0.5 * edge.confidence)).toFixed(6));
 
       ranked.push({
         edge,
         score,
         ftsScore: item.ftsScore,
         vectorScore: item.vectorScore,
+        rrfScore: Number((item.rrfScore ?? 0).toFixed(6)),
+        pprScore: Number((item.pprScore ?? 0).toFixed(6)),
         actr,
       });
     }
 
     ranked.sort((a, b) => b.score - a.score);
-    return ranked.slice(0, limit);
+    const top = ranked.slice(0, cap);
+    if (top.length > 0 && typeof this.store?.listEvidenceEpisodesForEdges === 'function') {
+      const evMap = this.store.listEvidenceEpisodesForEdges(top.map(r => r.edge.id));
+      for (const r of top) {
+        const eps = evMap.get(r.edge.id);
+        if (eps?.length) r.linkedEpisodeIds = eps;
+      }
+    }
+    return top;
   }
 
   /**
@@ -664,7 +931,10 @@ export class DendremService {
     const seen = new Set([startEntityId]);
 
     const startEnt = this.store.getEntityRaw(startEntityId);
-    if (startEnt && this.canRead(requester, startEnt) && (!promptOnly || visibleInPrompt(startEnt))) {
+    if (startEnt && (!this.canRead(requester, startEnt) || (promptOnly && !visibleInPrompt(startEnt)))) {
+      return { entities: [], edges: [] };
+    }
+    if (startEnt) {
       visitedEntities.set(startEnt.id, startEnt);
     }
 
@@ -678,15 +948,13 @@ export class DendremService {
       for (const edge of [...outgoing, ...incoming]) {
         if (!this.canRead(requester, edge)) continue;
         if (promptOnly && !visibleInPrompt(edge)) continue;
-        collectedEdges.set(edge.id, edge);
-
         const nextId = edge.fromEntityId === id ? edge.toEntityId : edge.fromEntityId;
+        const nextEnt = this.store.getEntityRaw(nextId);
+        if (nextEnt && (!this.canRead(requester, nextEnt) || (promptOnly && !visibleInPrompt(nextEnt)))) continue;
+        collectedEdges.set(edge.id, edge);
         if (!seen.has(nextId)) {
           seen.add(nextId);
-          const nextEnt = this.store.getEntityRaw(nextId);
           if (nextEnt) {
-            if (!this.canRead(requester, nextEnt)) continue;
-            if (promptOnly && !visibleInPrompt(nextEnt)) continue;
             visitedEntities.set(nextEnt.id, nextEnt);
           }
           frontier.push({ id: nextId, hop: hop + 1 });
@@ -717,42 +985,26 @@ export class DendremService {
    * Cascade Hard Forget: writes an anti-zombie tombstone and removes the record from
    * entities, edges, FTS5, warm vectors, cold archive, and bot memories.
    */
-  hardForget(targetId, { reason = 'user_forget', actor = 'user' } = {}) {
-    let contentHash = null;
-    const edge = this.store.getEdgeRaw(targetId);
-    if (edge) {
-      contentHash = sha256Hex(`${edge.fromEntityId}|${edge.relation}|${edge.toEntityId}|${edge.summaryText}`);
-      this.store.deleteEdgeRaw(targetId);
-    }
-    const entity = this.store.getEntityRaw(targetId);
-    if (entity) {
-      contentHash = sha256Hex(`${entity.canonicalName}|${entity.summary}`);
-      this.store.deleteEntityRaw(targetId);
-      // Also remove incident edges referencing this entity
-      for (const rel of [
-        ...this.store.listEdgesRaw({ fromEntityId: targetId, includeRevoked: true }),
-        ...this.store.listEdgesRaw({ toEntityId: targetId, includeRevoked: true }),
-      ]) {
-        this.store.deleteEdgeRaw(rel.id);
-      }
-    }
-    const botMem = this.store.getBotMemoryRaw(targetId);
-    if (botMem) {
-      contentHash = sha256Hex(`${botMem.botId}|${botMem.title}|${botMem.content}`);
-      this.store.deleteBotMemoryRaw(targetId);
-    }
+  hardForget(targetId, options = {}) {
+    return hardForget(this.store, targetId, options);
+  }
 
-    this.store.addTombstone(targetId, { contentHash, reason });
-    this.store.appendForensicEvent({
-      actor,
-      botId: botMem?.botId ?? 'system',
-      eventType: 'memory.hard_forget',
-      compartment: 'INTERNAL',
-      trustTier: 'T0_USER_EXPLICIT',
-      tainted: false,
-      payload: { targetId, contentHash, reason },
+  clearBotGraph(botId) {
+    if (!botId) throw new PolicyDeniedError('Bot identifier required for scoped graph clear');
+    return this.store._runInTransaction(() => {
+      const edges = this.store.listEdgesRaw({ includeRevoked: true }).filter(e => e.provenance?.botId === botId);
+      const entities = this.store.listEntitiesRaw({ includeRevoked: true }).filter(entity =>
+        entity.id !== 'ent_user_self' && entity.provenance?.at(-1)?.botId === botId
+        && ['fromEntityId', 'toEntityId'].every(key => this.store.listEdgesRaw({
+          [key]: entity.id, includeRevoked: true,
+        }).every(e => e.provenance?.botId === botId)));
+      forgetGraphRecords(this.store, { edges, entities, botId, reason: 'clear_bot_graph' });
+      return { clearedLifeGraph: true, edgeCount: edges.length, entityCount: entities.length };
     });
+  }
 
-    return { forgotten: true, targetId, contentHash };
+  clearAll({ includeForensic = false } = {}) {
+    this.store.wipeAll({ includeForensic });
+    return { clearedAll: true };
   }
 }

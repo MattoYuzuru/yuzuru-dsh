@@ -1059,6 +1059,9 @@ export class CloudStore {
       this.db.prepare('DELETE FROM soul_documents WHERE doc_id = ?').run(entityId)
       this.db.prepare('DELETE FROM daily_tasks WHERE task_id = ?').run(entityId)
       this.db.prepare('DELETE FROM bots WHERE id = ?').run(entityId)
+      // History is private per numeric owner, Telegram bot number and cloud Dot.
+      this.db.prepare(`DELETE FROM kv_state WHERE key GLOB 'telegram_history:*:*:*'
+        AND substr(key, -length(?)) = ?`).run(`:${entityId}`, `:${entityId}`)
       for (const id of triggerIds) this.db.prepare('DELETE FROM triggers WHERE id = ?').run(id)
       for (const id of prospectiveIds) this.db.prepare('DELETE FROM prospective_triggers WHERE id = ?').run(id)
       for (const id of missionIds) this.db.prepare('DELETE FROM missions WHERE id = ?').run(id)

@@ -40,7 +40,7 @@ export class SecretVaultBroker {
     this._credentials = credentials;
     this.redactor = redactor;
     this.auditLedger = auditLedger;
-    this._runUsage = new Map(); // `${runId}:${handle}` -> count
+    this._runUsage = new Map(); // [runId, botId, handle] -> count
   }
 
   _getCredentialsService() {
@@ -79,7 +79,7 @@ export class SecretVaultBroker {
         { botId: bot?.id, secretHandle, riskTier: 'L4' },
       );
     }
-    const usageKey = `${runId || 'anon'}:${secretHandle}`;
+    const usageKey = JSON.stringify([runId || 'anon', bot?.id, secretHandle]);
     const used = this._runUsage.get(usageKey) ?? 0;
     if (used >= (binding.maxUsesPerRun ?? 10)) {
       throw new SecretVaultError(
@@ -87,7 +87,17 @@ export class SecretVaultBroker {
         { runId, secretHandle, used, maxUsesPerRun: binding.maxUsesPerRun },
       );
     }
-    return { binding, usageKey, used };
+    return { binding, usageKey };
+  }
+
+  async _consume(binding, usageKey) {
+    // Reserve synchronously before credential resolution. Concurrent calls cannot share the final use.
+    this._runUsage.set(usageKey, (this._runUsage.get(usageKey) ?? 0) + 1);
+    try {
+      return await this._resolveRawSecret(binding.credentialRecordId, binding.handle);
+    } catch {
+      throw new SecretVaultError('Credential could not be resolved');
+    }
   }
 
   async _resolveRawSecret(credentialRecordId, handle) {
@@ -131,7 +141,7 @@ export class SecretVaultBroker {
     allowInsecureLocalhost = false,
     fetchImpl = globalThis.fetch,
   }) {
-    const { binding, usageKey, used } = this._findAndAuthorizeBinding(bot, runId, secretHandle, {
+    const { binding, usageKey } = this._findAndAuthorizeBinding(bot, runId, secretHandle, {
       expectedMode: 'http_header',
       approved,
     });
@@ -140,11 +150,14 @@ export class SecretVaultBroker {
     try {
       parsedUrl = new URL(url);
     } catch {
-      throw new SecretVaultError(`Invalid URL for secret injection: ${url}`);
+      throw new SecretVaultError('Invalid URL for secret injection');
     }
 
     const isLocalAllowed = allowInsecureLocalhost && (parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === 'localhost');
-    if (parsedUrl.protocol !== 'https:' && !isLocalAllowed) {
+    if (parsedUrl.username || parsedUrl.password || parsedUrl.hash || (!isLocalAllowed && parsedUrl.port)) {
+      throw new SecretVaultError('Expected an HTTPS URL without user info, custom port or fragment');
+    }
+    if (parsedUrl.protocol !== 'https:' && !(isLocalAllowed && parsedUrl.protocol === 'http:')) {
       throw new SecretVaultError(
         `Secret injection requires HTTPS (rejected protocol "${parsedUrl.protocol}")`,
         { host: parsedUrl.hostname, protocol: parsedUrl.protocol },
@@ -158,8 +171,8 @@ export class SecretVaultBroker {
       );
     }
 
-    const rawSecret = await this._resolveRawSecret(binding.credentialRecordId, secretHandle);
-    this._runUsage.set(usageKey, used + 1);
+    if (!this.redactor?.scrubString) throw new SecretVaultError('Response redaction unavailable');
+    const rawSecret = await this._consume(binding, usageKey);
 
     const headerName = binding.headerName || 'Authorization';
     const headerPrefix = binding.headerPrefix ?? 'Bearer ';
@@ -176,22 +189,14 @@ export class SecretVaultBroker {
         redirect: 'manual',
       });
 
-      // Strict Redirect Pinning Guard: NEVER follow or leak secret across non-allowlisted redirects!
+      // Even an allowlisted host may expose a different service after a redirect.
       if (response.status >= 300 && response.status < 400) {
-        const location = response.headers?.get?.('location') ?? response.headers?.location ?? '';
-        if (location) {
-          const targetUrl = new URL(location, parsedUrl);
-          if (!isHostPinned(targetUrl.hostname, binding.allowedHosts)) {
-            throw new SecretVaultError(
-              `Redirect to non-allowlisted host "${targetUrl.hostname}" rejected for {{secret:${secretHandle}}}`,
-              { fromHost: parsedUrl.hostname, redirectHost: targetUrl.hostname, allowedHosts: binding.allowedHosts },
-            );
-          }
-        }
+        await response.body?.cancel?.();
+        throw new SecretVaultError('Redirect to non-allowlisted host or another route rejected');
       }
 
       const rawText = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
-      const redactedBody = this.redactor ? this.redactor.scrubString(rawText) : rawText;
+      const redactedBody = this.redactor.scrubString(rawText);
 
       if (this.auditLedger) {
         await this.auditLedger.append({
@@ -202,7 +207,7 @@ export class SecretVaultBroker {
           riskTier: binding.requiresApprovalPerUse ? 'L4' : 'L2',
           tainted: false,
           policyDecision: approved ? 'approved_by_user' : 'allowed',
-          redactedSummary: `Injected {{secret:${secretHandle}}} into ${method} ${parsedUrl.origin}${parsedUrl.pathname} (status ${response.status})`,
+          redactedSummary: `Injected {{secret:${secretHandle}}} into ${method} ${parsedUrl.origin} (status ${response.status})`,
         });
       }
 
@@ -213,8 +218,7 @@ export class SecretVaultBroker {
       };
     } catch (error) {
       if (error instanceof SecretVaultError || error instanceof ApprovalRequiredError) throw error;
-      const safeMsg = this.redactor ? this.redactor.scrubString(error?.message ?? String(error)) : String(error);
-      throw new SecretVaultError(`Vaulted HTTP request failed: ${safeMsg}`);
+      throw new SecretVaultError('Vaulted HTTP request failed');
     }
   }
 
@@ -232,7 +236,7 @@ export class SecretVaultBroker {
     approved = false,
     fillCallback,
   }) {
-    const { binding, usageKey, used } = this._findAndAuthorizeBinding(bot, runId, secretHandle, {
+    const { binding, usageKey } = this._findAndAuthorizeBinding(bot, runId, secretHandle, {
       expectedMode: 'browser_vault_fill',
       approved,
     });
@@ -241,9 +245,9 @@ export class SecretVaultBroker {
     try {
       parsedUrl = new URL(pageUrl);
     } catch {
-      throw new SecretVaultError(`Invalid pageUrl for browser_fill_secret: ${pageUrl}`);
+      throw new SecretVaultError('Invalid pageUrl for browser_fill_secret');
     }
-    if (parsedUrl.protocol !== 'https:') {
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.port || parsedUrl.username || parsedUrl.password) {
       throw new SecretVaultError(`browser_fill_secret requires HTTPS origin (got "${parsedUrl.protocol}")`);
     }
     if (!isHostPinned(parsedUrl.hostname, binding.allowedHosts)) {
@@ -260,11 +264,12 @@ export class SecretVaultBroker {
       );
     }
 
-    const rawSecret = await this._resolveRawSecret(binding.credentialRecordId, secretHandle);
-    this._runUsage.set(usageKey, used + 1);
-
-    if (typeof fillCallback === 'function') {
+    if (typeof fillCallback !== 'function') throw new SecretVaultError('Browser fill unavailable');
+    const rawSecret = await this._consume(binding, usageKey);
+    try {
       await fillCallback({ selector, value: rawSecret, origin: parsedUrl.origin });
+    } catch {
+      throw new SecretVaultError('Browser fill failed');
     }
 
     if (this.auditLedger) {
@@ -276,7 +281,7 @@ export class SecretVaultBroker {
         riskTier: binding.requiresApprovalPerUse ? 'L4' : 'L3',
         tainted: false,
         policyDecision: approved ? 'approved_by_user' : 'allowed',
-        redactedSummary: `Filled {{secret:${secretHandle}}} on ${parsedUrl.origin} selector=${selector}`,
+        redactedSummary: `Filled {{secret:${secretHandle}}} on ${parsedUrl.origin}`,
       });
     }
 
@@ -300,7 +305,7 @@ export class SecretVaultBroker {
     baseEnv = {},
     approved = false,
   }) {
-    const { binding, usageKey, used } = this._findAndAuthorizeBinding(bot, runId, secretHandle, {
+    const { binding, usageKey } = this._findAndAuthorizeBinding(bot, runId, secretHandle, {
       expectedMode: 'env_var',
       approved,
     });
@@ -309,15 +314,14 @@ export class SecretVaultBroker {
     if (!cmdName) {
       throw new SecretVaultError('Subprocess env injection requires an explicit command name');
     }
-    if (binding.allowedTools.length > 0 && !binding.allowedTools.includes(cmdName)) {
+    if (!binding.allowedTools?.includes(cmdName)) {
       throw new SecretVaultError(
         `Command "${cmdName}" is not in allowedTools for {{secret:${secretHandle}}}`,
         { command: cmdName, allowedTools: binding.allowedTools },
       );
     }
     const envVarName = binding.envVarName || secretHandle.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-    const rawSecret = await this._resolveRawSecret(binding.credentialRecordId, secretHandle);
-    this._runUsage.set(usageKey, used + 1);
+    const rawSecret = await this._consume(binding, usageKey);
 
     return {
       envVarName,
@@ -326,7 +330,7 @@ export class SecretVaultBroker {
   }
 
   clearRunUsage(runId) {
-    const prefix = `${runId}:`;
+    const prefix = JSON.stringify([runId || 'anon']).slice(0, -1) + ',';
     for (const key of this._runUsage.keys()) {
       if (key.startsWith(prefix)) this._runUsage.delete(key);
     }

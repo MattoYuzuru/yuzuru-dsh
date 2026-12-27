@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { setImmediate as tick } from 'node:timers/promises';
 import { BotRunner, parseDotChatBeatOutput } from '../core/execution/bot-runner.js';
 import { ModelRouter } from '../core/execution/model-router.js';
+import { explicitParallelPlan } from '../core/execution/parallel-plan.js';
+import { createFeature as createPerformance } from '../core/features/performance.js';
 import { LaneManager } from '../core/execution/lane-manager.js';
 import { ProactiveJobsAnchor } from '../core/execution/jobs-anchor.js';
 import { CashGuard } from '../core/execution/cash-guard.js';
@@ -129,6 +131,55 @@ test('malformed, duplicate, unsolicited, or explicitly declined lanes cannot cla
   }
   f.runner.fastChatInvoker = () => '{"mode":"multi_lane","lanes":["A"," a "]}\nLaunched';
   assert.equal((await f.runner.runChatFastBeat({ bot: f.bot, prompt: 'parallel research' })).mode, 'ack_then_deep');
+});
+
+test('explicit parallelism recognizes action requests, never quotes, declined work or program examples', () => {
+  for (const [source, count] of [
+    ['Разбери в три потока смету для мероприятия.', 3],
+    ['Проведи сравнение в два потока по этим данным.', 2],
+    ['Запусти два потока\n1. Открой сайт\n2. Проверь в интернете дату. Не используй другие инструменты, кроме web_search и web_fetch.', 2],
+    ['Посчитай в три потока. Не используй интернет.', 3],
+    ['Запусти 4 субагентов для проверки расчёта.', 4],
+    ['Use 2 parallel workers to plan a trip.', 2],
+    ['Evaluate this in three parallel tracks.', 3],
+    ['Calculate using 2 agents in parallel. Add the material and labour costs.', 2],
+    ['Please compare using three parallel agents. Which route is better?', 3],
+  ]) assert.equal(explicitParallelPlan(source)?.lanes?.length, count, source);
+  assert.deepEqual(explicitParallelPlan('Используй 2 агента\n1. Расписание\n2. Бюджет').lanes.map(l => l.objective), ['Расписание', 'Бюджет']);
+  for (const source of ['Напиши программу обработки в два потока', 'Сравни цены в 2 магазинах',
+    'Что значит «запусти 3 субагентов»?', 'Разбери в два потока, но не запускай агентов', 'Use 7 agents',
+    'Запусти 2 потока. Не используй инструменты и агентов.', 'Запусти 2 потока. Не используй других агентов.',
+    'Запусти два потока. Не используй интернет. Не используй помощников.',
+    'Запусти 2 потока. Не используй инструменты, кроме web_fetch, и не делегируй.',
+    'Split the example into 3 data streams', 'Translate "Use two agents".', 'Explain programming with 3 parallel workers.',
+    'Calculate using 2 agents paid by the hour.', 'Calculate without using 3 agents in parallel.',
+    'Calculate using two agents in parallel. Actually, do not use any agents.',
+    'Calculate using two agents in parallel. Don’t delegate this.']) {
+    assert.equal(explicitParallelPlan(source), null, source);
+  }
+});
+
+test('direct trusted requests dispatch the requested task count without an inference for the plan, preserving the worker cap', async () => {
+  let proposals = 0, served = 0;
+  const f = setup({ fastChatInvoker: () => { proposals++; return '{"mode":"direct"}\nreply'; } });
+  f.bot.modelRouting.maxParallelWorkers = 2;
+  const manager = new LaneManager({
+    ...f.services, botRunner: { async invokeIsolatedWorker() { served++; return { summary: 'found' }; } },
+  });
+  f.services.laneManager = manager;
+  const options = { directUserRequest:true, trustedUserText:true };
+  const result = await f.chat('Проведи сравнение в три потока по предоставленным данным.', options);
+  assert.equal(result.beatMode, 'multi_lane');
+  assert.equal(result.laneGroup.lanes.length, 3);
+  assert.equal(proposals, 0);
+  await tick();
+  assert.equal(served, 4);
+  assert.equal((await f.repository.getRun(result.run.id)).status, 'completed');
+  assert.equal(f.cashGuard._reservations.size, 0);
+  const next = await f.chat('Сравни два предложения в одном потоке.', options);
+  assert.notEqual(next.beatMode, 'multi_lane');
+  assert.equal(proposals, 1);
+  manager.dispose();
 });
 
 test('parent run stays executing until lane synthesis and remains cancellable by its original ID', async () => {
@@ -332,4 +383,46 @@ test('non-cooperative activation is disposed on cancellation, without retrying a
   assert.ok(disposed);
   assert.equal(f.jobsAnchor.active.size, 0);
   assert.equal(f.cashGuard._reservations.size, 0);
+});
+
+test('short parallel calculations count once on a separate end-to-end clock and never pass on fallback', async t => {
+  for (const failed of ['none', 'subtask', 'synthesis']) {
+    const f = setup({ fastChatInvoker() { throw Error('A direct launch needs no extra planner'); } });
+    f.bot.modelRouting.maxParallelWorkers = 2;
+    const performance = createPerformance({});
+    f.services.features = { performance };
+    f.services.laneManager = new LaneManager({
+      ...f.services, botRunner: { async invokeIsolatedWorker({ runId }) {
+        if (failed === 'subtask' && runId.includes('_L2_')) throw Error('missing');
+        if (failed === 'synthesis' && runId.includes('_synth_')) throw Error('incomplete');
+        return { summary: '540' };
+      } },
+    });
+    t.after(() => f.services.laneManager.dispose());
+    const result = await f.chat('Посчитай в два потока. Три заказа по 190 ₽, общая скидка 30 рублей. Какой итог?',
+      { directUserRequest: true, trustedUserText: true });
+    assert.equal(result.beatMode, 'multi_lane');
+    await tick();
+    const { research, parallelCalculation, calculation } = performance.snapshot().timings;
+    assert.equal(research.count, failed === 'none' ? 1 : 0);
+    assert.equal(research.failed, failed === 'none' ? 0 : 1);
+    assert.equal(calculation.count, 0);
+    assert.equal(parallelCalculation.targetMs, 15000);
+    assert.equal(parallelCalculation.count, failed === 'none' ? 1 : 0);
+    assert.equal(parallelCalculation.failed, failed === 'none' ? 0 : 1);
+    assert.equal(parallelCalculation.withinTarget, failed === 'none' ? 1 : 0);
+    assert.equal(f.cashGuard._reservations.size, 0);
+  }
+});
+
+test('web tool restriction is scoped to an owner-numbered part without dropping delegation opt-outs', () => {
+  const title='Запусти два потока\n1. Найди в интернете автора PEP 20.\n2. Открой в интернете https://www.iana.org/domains/reserved через web_fetch. ';
+  const constraint='Не используй другие инструменты.';
+  const plan=explicitParallelPlan(title+constraint);
+  assert.equal(plan.lanes.length,2);
+  assert.ok(plan.lanes[1].objective.endsWith(constraint));
+  assert.equal(explicitParallelPlan(title+constraint+' Не используй субагентов.'),null);
+  assert.equal(explicitParallelPlan(title+'Не используй другие инструменты или помощников.'),null);
+  assert.equal(explicitParallelPlan(title.replace(' через web_fetch','')+constraint),null);
+  assert.equal(explicitParallelPlan('Запусти 2 потока. Через web_fetch. '+constraint),null);
 });

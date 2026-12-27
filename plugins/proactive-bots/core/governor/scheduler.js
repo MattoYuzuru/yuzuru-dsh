@@ -294,7 +294,7 @@ export class AdaptiveScheduler {
   computeNextFire(trigger, { now = this.clock(), applyAntiHerd = true, cacheWarm = false } = {}) {
     if (!trigger || trigger.enabled === false) return null;
     if (trigger.kind === 'cron' && trigger.cron) {
-      const expr = applyAntiHerd
+      const expr = applyAntiHerd && !trigger.cron.exactTime
         ? anchorAntiHerdCron(trigger.botId, trigger.cron.expression)
         : trigger.cron.expression;
       return computeNextCronFire(expr, trigger.cron.timezone || 'UTC', now).toISOString();

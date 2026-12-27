@@ -6,18 +6,34 @@
  *  - Cartesia (`cartesia-sonic-3.6` — SSE streaming + optional word timestamps)
  *  - Inworld (`inworld-tts-2-flash` — streaming LINEAR16 JSON/SSE)
  *  - ElevenLabs (`elevenlabs-v4-turbo` — streaming PCM 24 kHz)
- *  - OpenAI (`openai-gpt-4o-mini-tts` — streaming PCM 24 kHz with instructions)
+ *  - OpenAI (Realtime narration and the legacy Speech API)
  *  - Yandex SpeechKit v3 (`yandex-speechkit-v3` — with >=200-char block coalescer)
  *
  * Security Invariant: API keys are resolved strictly on Host via `credential-resolver.js`
  * and scrubbed through `RedactionEngine`; raw keys NEVER leave Host or reach the client.
  */
 
+import { audioEvents } from './audio-events.js';
 import { getTtsEngineMeta } from '../tts-catalog.js';
 import { resolveTtsApiKey } from '../credential-resolver.js';
+import { OPENAI_SPEECH_ENGINE, prepareOpenAiSpeech, streamOpenAiSpeech } from '../openai-speech.js';
 
 const SAMPLE_RATE = 24000;
 const BYTES_PER_SAMPLE = 2; // 16-bit signed LE mono
+
+async function realtimeAllowed(check, signal) {
+  if (typeof check !== 'function' || signal?.aborted) return false;
+  const cancelled = Promise.withResolvers();
+  const stop = () => cancelled.resolve(false);
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    return await Promise.race([check(), cancelled.promise]) === true && !signal?.aborted;
+  } catch {
+    return false;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}
 
 function pcmDurationMs(byteLength, sampleRate = SAMPLE_RATE) {
   return Math.max(1, Math.round((byteLength / (sampleRate * BYTES_PER_SAMPLE)) * 1000));
@@ -27,6 +43,10 @@ function pcmDurationMs(byteLength, sampleRate = SAMPLE_RATE) {
  * Stream raw binary HTTP PCM16 response body ensuring even-byte Int16 framing.
  */
 async function* streamBinaryPcm16(response, { engineId, voice, sampleRate = SAMPLE_RATE, extraMeta = {}, signal } = {}) {
+  if (/^(?:text\/|application\/(?:[\w.+-]+\+)?json)/i.test(response.headers?.get?.('content-type') ?? '')) {
+    void response.body?.cancel?.().catch(() => {});
+    throw new Error('Expected raw PCM audio');
+  }
   const reader = response.body?.getReader?.();
   if (!reader) {
     const ab = await response.arrayBuffer();
@@ -58,6 +78,7 @@ async function* streamBinaryPcm16(response, { engineId, voice, sampleRate = SAMP
     while (true) {
       signal?.throwIfAborted?.();
       const { value, done } = await reader.read();
+      signal?.throwIfAborted?.();
       if (done) break;
       const incoming = Buffer.from(value);
       const combined = carry.length > 0 ? Buffer.concat([carry, incoming]) : incoming;
@@ -78,55 +99,6 @@ async function* streamBinaryPcm16(response, { engineId, voice, sampleRate = SAMP
         };
       } else {
         carry = combined;
-      }
-    }
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    reader.releaseLock?.();
-  }
-}
-
-/**
- * Stream SSE or NDJSON frames carrying base64 audio payloads.
- */
-async function* streamJsonLines(response, signal) {
-  const reader = response.body?.getReader?.();
-  if (!reader) {
-    const raw = await response.text();
-    for (const line of raw.split(/\r?\n/)) {
-      const cleaned = line.trim().replace(/^data:\s*/, '');
-      if (!cleaned || cleaned === '[DONE]') continue;
-      try { yield JSON.parse(cleaned); } catch {}
-    }
-    return;
-  }
-
-  const decoder = new TextDecoder('utf-8');
-  let carry = '';
-  const onAbort = () => { reader.cancel().catch(() => {}); };
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    while (true) {
-      signal?.throwIfAborted?.();
-      const { value, done } = await reader.read();
-      if (done) break;
-      carry += decoder.decode(value, { stream: true });
-      const lines = carry.split(/\r?\n/);
-      carry = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(':') || trimmed.startsWith('event:')) continue;
-        const jsonStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
-        if (!jsonStr || jsonStr === '[DONE]') continue;
-        try { yield JSON.parse(jsonStr); } catch {}
-      }
-    }
-    const tail = (carry + decoder.decode()).trim();
-    if (tail) {
-      const jsonStr = tail.startsWith('data:') ? tail.slice(5).trim() : tail;
-      if (jsonStr && jsonStr !== '[DONE]') {
-        try { yield JSON.parse(jsonStr); } catch {}
       }
     }
   } finally {
@@ -178,6 +150,7 @@ export class CloudTtsProvider {
     redactor = null,
     env = process.env,
     fetchImpl = null,
+    webSocketImpl,
   } = {}) {
     this.ctx = ctx;
     this.credentials = credentials;
@@ -185,9 +158,10 @@ export class CloudTtsProvider {
     this.redactor = redactor;
     this.env = env;
     this.fetchImpl = fetchImpl;
+    this.webSocketImpl = webSocketImpl;
   }
 
-  async _requireKey(engineId) {
+  async _requireKey(engineId, signal) {
     const meta = getTtsEngineMeta(engineId);
     if (!meta || meta.location !== 'cloud') {
       const err = new Error(`Unknown cloud TTS engine: ${engineId}`);
@@ -195,6 +169,7 @@ export class CloudTtsProvider {
       throw err;
     }
     const apiKey = await resolveTtsApiKey(meta, {
+      signal,
       ctx: this.ctx,
       credentials: this.credentials,
       vaultBroker: this.vaultBroker,
@@ -209,10 +184,11 @@ export class CloudTtsProvider {
     return { meta, apiKey };
   }
 
-  async isAvailable(engineId) {
+  async isAvailable(engineId, { signal } = {}) {
     const meta = getTtsEngineMeta(engineId);
     if (!meta || meta.location !== 'cloud') return false;
     const key = await resolveTtsApiKey(meta, {
+      signal,
       ctx: this.ctx,
       credentials: this.credentials,
       vaultBroker: this.vaultBroker,
@@ -224,7 +200,7 @@ export class CloudTtsProvider {
 
   async _fetchOrThrow(url, init, label) {
     const fetcher = this.fetchImpl ?? globalThis.fetch;
-    const res = await fetcher(url, init);
+    const res = await fetcher(url, { ...init, redirect: 'error' });
     if (!res.ok) {
       const raw = await res.text().catch(() => '');
       let safe = this.redactor ? this.redactor.scrubString(raw) : raw;
@@ -238,6 +214,18 @@ export class CloudTtsProvider {
     return res;
   }
 
+  // No request text, session history, prompts or audio enters preparation.
+  // The provider is shared by routers, so it must never cache a connection.
+  async prepareRealtime({ callId, voice, speed, signal, authorize }) {
+    if (!signal || !await realtimeAllowed(authorize, signal)) return null;
+    const { apiKey } = await this._requireKey(OPENAI_SPEECH_ENGINE, signal);
+    if (!await realtimeAllowed(authorize, signal)) return null;
+    signal.throwIfAborted();
+    return prepareOpenAiSpeech({
+      engineId: OPENAI_SPEECH_ENGINE, callId, apiKey, voice, speed, signal, webSocketImpl: this.webSocketImpl,
+    });
+  }
+
   async *synthesizeStream({
     text,
     engineId,
@@ -246,12 +234,43 @@ export class CloudTtsProvider {
     style = null,
     speed = 1.0,
     signal = undefined,
+    callId, warm, prepareAuthorization, authorizeRealtime, onRealtimeTiming,
   }) {
     signal?.throwIfAborted?.();
     const cleanText = String(text ?? '').trim();
     if (!cleanText) return;
 
-    const { meta, apiKey } = await this._requireKey(engineId);
+    if (engineId === OPENAI_SPEECH_ENGINE) {
+      const textReady = performance.now();
+      const cancel = () => warm?.close();
+      if (warm) signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        const raw = typeof voice === 'string' ? voice.trim() : '';
+        const meta = getTtsEngineMeta(engineId);
+        const exact = raw && meta.voices.find(v => v.toLowerCase() === raw.toLowerCase());
+        if (raw && !exact) throw Object.assign(new Error('Unsupported Realtime voice'), { code: 'TTS_INVALID_VOICE' });
+        if (warm && !await warm.ready) throw new Error('Realtime preparation unavailable');
+        signal?.throwIfAborted?.();
+        const check = prepareAuthorization ?? authorizeRealtime;
+        if ((warm || check) && !await realtimeAllowed(check, signal)) throw new Error('Cloud speech disabled');
+        // Always resolve the key anew. The socket's private binding is checked
+        // after configuration, including when a clause outruns the handshake.
+        const { apiKey } = await this._requireKey(engineId, signal);
+        signal?.throwIfAborted?.();
+        yield* streamOpenAiSpeech({
+          apiKey, engineId, text: cleanText, voice: exact || meta.defaultVoice, speed, signal,
+          callId, warm, authorize: authorizeRealtime ?? check, webSocketImpl: this.webSocketImpl,
+          textReady, onTiming: onRealtimeTiming, reasoningEffort: callId ? 'minimal' : undefined,
+        });
+      } finally {
+        if (warm) signal?.removeEventListener('abort', cancel);
+        cancel();
+      }
+      return;
+    }
+
+    const { meta, apiKey } = await this._requireKey(engineId, signal);
+    signal?.throwIfAborted?.();
     const strictVoiceEngines = new Set(['openai-gpt-4o-mini-tts', 'yandex-speechkit-v3', 'inworld-tts-2-flash']);
     const rawVoice = typeof voice === 'string' ? voice.trim() : '';
     const exactMatch = rawVoice ? (meta.voices ?? []).find(v => v.toLowerCase() === rawVoice.toLowerCase()) : null;
@@ -312,7 +331,7 @@ export class CloudTtsProvider {
         'Cartesia Sonic 3.6',
       );
       let chunkIndex = 0;
-      for await (const evt of streamJsonLines(res, signal)) {
+      for await (const evt of audioEvents(res, signal)) {
         signal?.throwIfAborted?.();
         if (evt?.error || evt?.type === 'error') {
           const msg = evt?.error?.message ?? evt?.message ?? 'Cartesia SSE error';
@@ -363,7 +382,7 @@ export class CloudTtsProvider {
         'Inworld TTS-2 Flash',
       );
       let chunkIndex = 0;
-      for await (const evt of streamJsonLines(res, signal)) {
+      for await (const evt of audioEvents(res, signal)) {
         signal?.throwIfAborted?.();
         if (evt?.error || evt?.type === 'error') {
           const msg = evt?.error?.message ?? evt?.message ?? 'Inworld stream error';
@@ -462,7 +481,7 @@ export class CloudTtsProvider {
         'Yandex SpeechKit v3',
       );
       let chunkIndex = 0;
-      for await (const evt of streamJsonLines(res, signal)) {
+      for await (const evt of audioEvents(res, signal)) {
         signal?.throwIfAborted?.();
         if (evt?.error || evt?.type === 'error') {
           const msg = evt?.error?.message ?? evt?.message ?? 'Yandex stream error';

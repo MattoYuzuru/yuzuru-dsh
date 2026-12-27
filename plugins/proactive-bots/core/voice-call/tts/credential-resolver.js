@@ -28,6 +28,21 @@ async function tryReadCredential(creds, key) {
   return null;
 }
 
+// Credential services may not accept an AbortSignal. Stop waiting for the
+// current lookup and never try another alias or dispatch late audio on abort.
+async function lookup(creds, key, signal) {
+  if (!signal) return tryReadCredential(creds, key);
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers();
+  const stop = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    return await Promise.race([tryReadCredential(creds, key), cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
 /**
  * Resolve raw API key strictly on Host boundary. Registers resolved value with `redactor`
  * so it can never leak in error strings or event telemetry.
@@ -38,13 +53,16 @@ export async function resolveTtsApiKey(engineMeta, {
   vaultBroker = null,
   redactor = null,
   env = process.env,
+  signal,
 } = {}) {
+  signal?.throwIfAborted();
   if (!engineMeta || engineMeta.location !== 'cloud') return null;
 
   const creds = credentials ?? vaultBroker?._getCredentialsService?.() ?? getOptionalService(ctx, 'credentials') ?? null;
 
   for (const key of engineMeta.credentialKeys ?? []) {
-    const val = await tryReadCredential(creds, key);
+    const val = await lookup(creds, key, signal);
+    signal?.throwIfAborted();
     if (val) {
       redactor?.registerSecret?.(`tts:${engineMeta.id}`, val);
       return val;

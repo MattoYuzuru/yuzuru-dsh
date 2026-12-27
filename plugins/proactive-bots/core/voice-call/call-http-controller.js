@@ -6,6 +6,7 @@
  * All real-time streaming frames flow over `eventBus` -> `TypertRemoteService` WebSocket mux.
  */
 
+import { speechExample, speechExamples } from './tts/examples.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { ProactiveBotsError, ValidationError } from '../shared/errors.js';
 
@@ -124,12 +125,19 @@ export class CallHttpController {
       { path: CALL_API_ROUTES.STATE, methods: ['GET'], requestBody: 'buffered', fetch: req => this.handleState(req) },
     ];
 
-    const disposers = routes.map(route => fetchRegistry.register(route));
-    return () => {
-      for (const dispose of [...disposers].reverse()) {
-        try { dispose?.(); } catch {}
+    const disposers = [];
+    const release = () => {
+      while (disposers.length) {
+        try { disposers.pop()?.(); } catch {}
       }
     };
+    try {
+      for (const route of routes) disposers.push(fetchRegistry.register(route));
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   async handleStart(request) {
@@ -139,6 +147,7 @@ export class CallHttpController {
         botId: body.botId,
         sessionId: body.sessionId,
         requestId: typeof body.requestId === 'string' ? body.requestId.slice(0, 100) : null,
+        clientLease: body.clientLease,
         projectId: body.projectId,
         language: body.language,
         ttsEngineId: body.ttsEngineId,
@@ -162,11 +171,15 @@ export class CallHttpController {
       if (!body.callId || typeof body.callId !== 'string') {
         throw new ValidationError('callId is required');
       }
+      if ('reviewedExcerpt' in body || 'shareId' in body) {
+        throw new ValidationError('Use share_context for a reviewed window excerpt');
+      }
       const result = await this.callManager.handleAudioChunk({
         callId: body.callId,
         turnId: body.turnId,
         seq: body.seq,
         isPartial: Boolean(body.isPartial),
+        pushToTalk: body.pushToTalk === true,
         audioBase64: body.audioBase64 ?? body.audio,
         text: body.text,
         language: body.language,
@@ -201,6 +214,8 @@ export class CallHttpController {
   async handleEngines(request) {
     try {
       const url = new URL(request.url, 'http://dsh.internal');
+      if (url.searchParams.has('sample')) return jsonOk(await speechExample(url.searchParams.get('sample')));
+      if (url.searchParams.get('list') === 'samples') return jsonOk({ examples: await speechExamples() });
       const sttModelId = url.searchParams.get('sttModelId') || '';
       const catalog = await this.callManager.getEngines({ sttModelId });
       return jsonOk(catalog);

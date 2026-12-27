@@ -1,0 +1,9 @@
+**
+!src/
+!src/**
+!deploy/
+!deploy/readback/
+!deploy/readback/speak.py
+!deploy/readback/requirements.txt
+!deploy/readback/voices.sha256
+!deploy/readback/probe.mjs

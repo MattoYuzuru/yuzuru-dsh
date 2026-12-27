@@ -1,0 +1,77 @@
+# Standalone personal bot. Replace ownerId, review BOTH gates and prices first.
+# Keep the token and DeepSeek key ONLY in the sealed vault.
+# Current list prices use peak cache misses, USD / 1000 tokens, 2026-12-26.
+server:
+  host: "127.0.0.1"
+  port: 3840
+telegramRemote:
+  enabled: false
+  ownerId: ""
+  routeIds: ["flash", "pro"]
+  # Standalone Search/Fetch costs USD 0.00075 per successful command plus model usage.
+  web: false
+  # Optional. To enable, set your own IANA timeZone and then enabled: true.
+  # Enabling paid public watches also requires web: true.
+  tasks:
+    enabled: false
+    timeZone: ""
+    # Optional owner-reviewed drafts from plain text or voice. See docs/telegram-tasks.ru.md.
+    naturalReminders: false
+    watches: false
+  videoFrames: false
+  # Optional Piper overlay and pinned voice. See docs/telegram-readback.ru.md.
+  readback:
+    enabled: false
+    voice: "natasha"
+  localSpeech:
+    enabled: false
+    ffmpegPath: "/usr/bin/ffmpeg"
+    binaryPath: "/usr/local/bin/whisper-cli"
+    modelPath: "/models/ggml-small-q5_1.bin"
+    threads: 2
+  # Only to opt in to sending audio to DeepSeek instead of local recognition:
+  # transcriptionRouteId: "speech"
+llm:
+  allowCashFallback: false
+  dailyCashBudgetUsd: 0.25
+  routes:
+    - id: "flash"
+      title: "DeepSeek Flash · фото"
+      telegramOnly: true
+      protocol: "openai"
+      baseUrl: "https://api.deepseek.com"
+      model: "deepseek-flash"
+      vaultKey: "deepseek_api_key"
+      tier: "cash"
+      costPer1kIn: 0.0003
+      costPer1kOut: 0.0012
+      maxTokens: 4096
+      vision: true
+      efforts: ["low", "none", "high", "max"]
+      priority: 1
+    - id: "pro"
+      title: "DeepSeek Pro"
+      telegramOnly: true
+      protocol: "openai"
+      baseUrl: "https://api.deepseek.com"
+      model: "deepseek-v4-pro"
+      vaultKey: "deepseek_api_key"
+      tier: "cash"
+      costPer1kIn: 0.00132
+      costPer1kOut: 0.00396
+      maxTokens: 4096
+      efforts: ["low", "none", "high", "max"]
+      priority: 2
+    - id: "speech"
+      telegramOnly: true
+      task: "transcription"
+      protocol: "deepseek-asr"
+      baseUrl: "https://api.deepseek.com"
+      vaultKey: "deepseek_api_key"
+      tier: "cash"
+      costPerHour: 0.116
+      ffmpegPath: "/usr/bin/ffmpeg"
+steel:
+  enabled: false
+dreamer:
+  enabled: false

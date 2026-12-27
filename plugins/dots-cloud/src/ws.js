@@ -348,7 +348,7 @@ export function acceptWebSocketUpgrade(req, socket, head, { maxPayloadBytes = 4 
  * Connect an outbound RFC 6455 WebSocket client.
  *
  * @param {string} urlStr ws:// or wss:// URL
- * @param {{ headers?: Record<string, string>, timeoutMs?: number, maxPayloadBytes?: number, rejectUnauthorized?: boolean }} [opts]
+ * @param {{ headers?: Record<string, string>, timeoutMs?: number, maxPayloadBytes?: number, rejectUnauthorized?: boolean, signal?: AbortSignal }} [opts]
  * @returns {Promise<WebSocketConnection>}
  */
 export function connectWebSocket(urlStr, opts = {}) {
@@ -383,6 +383,7 @@ export function connectWebSocket(urlStr, opts = {}) {
     }
 
     const req = clientMod.request({
+      signal: opts.signal,
       hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
       port: parsed.port || (isSecure ? 443 : 80),
       path: `${parsed.pathname}${parsed.search}`,
@@ -421,12 +422,8 @@ export function connectWebSocket(urlStr, opts = {}) {
     })
 
     req.on('response', (res) => {
-      const chunks = []
-      res.on('data', (c) => chunks.push(c))
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8').slice(0, 300)
-        finishErr(new Error(`WebSocket upgrade rejected with HTTP ${res.statusCode}: ${body}`))
-      })
+      res.destroy()
+      finishErr(new Error(`WebSocket upgrade rejected with HTTP ${res.statusCode}`))
     })
 
     req.on('error', (err) => finishErr(err))

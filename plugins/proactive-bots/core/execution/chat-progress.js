@@ -1,4 +1,4 @@
-import { chatExtras } from '../shared/chat-reply.js';
+import { canReuseChatMessage, chatExtras } from '../shared/chat-reply.js';
 
 // Match a whole conversational turn. A request to check a parcel, server, PR, etc.
 // still needs the ordinary agent, as does a turn containing a second instruction.
@@ -20,6 +20,9 @@ export function isTaskStatus(text) {
 
 const STAGES = {
   preparing: ['Готовлю запуск', 'Preparing the task'],
+  reply: ['Жду ответ модели', 'Waiting for the model'],
+  writing: ['Пишу ответ…', 'Writing a reply…'],
+  browser: ['Запрошено открытие страницы', 'Page requested'],
   working: ['Задача выполняется', 'Task in progress'],
   search: ['Запрошен поиск', 'Search requested'],
   read: ['Запрошено чтение данных', 'Data read requested'],
@@ -55,6 +58,7 @@ function laneLabel(group, ru) {
 // provider output nor tool names are allowed in progress messages.
 function toolStage(name) {
   if (/(?:^|_)(?:search|find|grep)(?:_|$)/i.test(name)) return 'search';
+  if (/(?:browser|web_fetch|fetch_web|web_open)/i.test(name)) return 'browser';
   if (/^(?:view_file|read_file|list_dir|read)$/i.test(name)) return 'read';
   if (/^(?:write_file|edit_file|apply_patch)$/i.test(name)) return 'change';
   if (/^(?:bash|shell|exec_command|run_command)$/i.test(name)) return 'command';
@@ -62,7 +66,7 @@ function toolStage(name) {
 }
 
 export class ChatProgress {
-  constructor(owner, { botId, runId, prompt, live, group = null, dryRun = false }) {
+  constructor(owner, { botId, runId, prompt, live, group = null, dryRun = false, started }) {
     this.owner = owner;
     this.botId = botId;
     this.runId = runId;
@@ -70,12 +74,56 @@ export class ChatProgress {
     this.live = live;
     this.group = group;
     this.dryRun = dryRun;
-    this.started = owner.clock().getTime();
+    this.started = started ?? owner.clock().getTime();
     this.stage = 'preparing';
     this.lastPost = -Infinity;
     this.posts = 0;
     this.tools = 0;
     this.posted = new Set();
+  }
+
+  // Only transient events while waiting. The clock is evidence of elapsed time,
+  // never of successful tool execution or the proportion of work completed.
+  start() {
+    if (this.timer || this.dryRun) return;
+    const pulse = () => {
+      if (!this.live() || this.dryRun) return;
+      if (this.firstFeedbackMs == null) this.publish(this.label(this.ru));
+      else if (this.owner.clock().getTime() - this.started - this.lastFeedbackMs >= 1000) {
+        this.publish(this.describe(this.ru));
+      }
+      this.timer = setTimeout(pulse, 12000);
+      this.timer.unref?.();
+    };
+    this.timer = setTimeout(pulse, 300);
+    this.timer.unref?.();
+  }
+
+  stop() {
+    clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  feedback() {
+    const elapsed = Math.max(0, this.owner.clock().getTime() - this.started);
+    this.firstFeedbackMs ??= elapsed;
+    this.worstGapMs = this.longestPause(elapsed);
+    this.lastFeedbackMs = elapsed;
+  }
+
+  longestPause(elapsed) {
+    return Math.max(this.worstGapMs ?? 0, elapsed - (this.lastFeedbackMs ?? 0));
+  }
+
+  publish(label) {
+    this.feedback();
+    this.owner.eventBus?.publish?.('bot/activity', {
+      botId: this.botId, runId: this.runId, label, phase: this.group ? 'lanes' : 'typing',
+      startedAtMs: this.started,
+      ...(!this.group ? { stage: this.stage, toolCount: this.tools } : {}),
+      ...(this.route ? { route: this.route, effort: this.effort } : {}),
+      ...(this.group ? { groupId: this.group.groupId } : {}),
+    });
   }
 
   label(ru) {
@@ -89,6 +137,14 @@ export class ChatProgress {
       .filter(Boolean).join(' · ');
   }
 
+  writing() {
+    // A sub-300ms reply needs no typing flash. The first pulse can pick up
+    // this stage if the provider is still generating at that point.
+    if (!this.live() || this.dryRun) return;
+    this.stage = 'writing';
+    if (this.firstFeedbackMs != null) this.publish(this.label(this.ru));
+  }
+
   requested(name) {
     if (!this.live() || this.dryRun) return;
     this.tools++;
@@ -98,15 +154,12 @@ export class ChatProgress {
   update(stage) {
     if (!this.live() || this.dryRun) return;
     this.stage = stage;
-    const { owner, botId, runId, group } = this;
+    const { owner } = this;
     const now = owner.clock();
     const label = this.label(this.ru);
     if (this.lastLabel === label) return;
     this.lastLabel = label;
-    owner.eventBus?.publish?.('bot/activity', {
-      botId, runId, label, phase: group ? 'lanes' : 'typing',
-      ...(group ? { groupId: group.groupId } : {}),
-    });
+    this.publish(label);
     // Coalesce bursts. A slow silent worker never generates fictional heartbeats.
     if (now.getTime() - this.started < 15_000 || now.getTime() - this.lastPost < 30_000 ||
         this.posts >= 3 || this.posted.has(label) || !owner.repository?.appendChatMessage) return;
@@ -127,7 +180,8 @@ export class ChatProgress {
 }
 
 export function isConversationTurn(message) {
-  return !['ack', 'multi_lane_ack', 'progress', 'status', 'status_query'].includes(message.metadata?.beat);
+  return !message?.metadata?.error && !['ack', 'multi_lane_ack', 'lane_steer', 'lane_steer_ack', 'lane_cancel',
+    'progress', 'status', 'status_query'].includes(message.metadata?.beat);
 }
 
 function shortText(runner, value, limit) {
@@ -135,8 +189,9 @@ function shortText(runner, value, limit) {
     .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 
-function taskTitle(runner, messages, runId) {
-  const row = messages.find(m => m.role === 'user' && m.runId === runId);
+function taskTitle(runner, botId, messages, runId) {
+  const row = messages.find(m => m.role === 'user' && m.runId === runId &&
+    canReuseChatMessage(m, botId, runner.servicesRef?.memoryIngestor));
   const title = shortText(runner, row?.text, 49);
   return title ? '«' + title.slice(0, 48) + (title.length > 48 ? '…' : '') + '»' : '#' + runId.slice(-6);
 }
@@ -155,7 +210,7 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
     active.set(progress.runId, progress);
   }
   if (!replyTo && active.size > 1) {
-    const lines = [...active.values()].slice(0, 6).map(p => '- ' + taskTitle(runner, messages, p.runId) + ' — ' + p.describe(ru));
+    const lines = [...active.values()].slice(0, 6).map(p => '- ' + taskTitle(runner, botId, messages, p.runId) + ' — ' + p.describe(ru));
     const intro = ru ? 'Активных задач ' + active.size + '. Ответь на сообщение нужной задачи, чтобы уточнить статус.'
       : active.size + ' active tasks. Reply to a task message for its status.';
     return { text: [intro, ...lines].join('\n') };
@@ -163,14 +218,18 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
   const current = replyTo ? active.get(targetRunId) : active.values().next().value;
   if (current) return { text: current.describe(ru), targetRunId: current.runId };
 
+  const visibleRunIds = new Set(messages.map(m => m.runId).filter(Boolean));
   const run = replyTo ? await repository.getRun(targetRunId)
-    : (await repository.listRuns({ botId, limit: 100 })).find(r => r.botId === botId && r.triggerKind === 'user_chat');
+    : (await repository.listRuns({ botId, limit: 100 })).find(r => r.botId === botId && r.triggerKind === 'user_chat' && visibleRunIds.has(r.id));
   // A group started directly by bot_lanes_manage has no BotRunner record.
   const final = messages.findLast(m => m.metadata?.beat === 'multi_lane_synthesis' &&
     (replyTo ? m.runId === targetRunId : m.createdAt > (run?.startedAt ?? '')));
   if (final?.runId && (!run || final.runId !== run.id || run.status === 'completed')) {
     const { lanesCompleted, lanesTotal } = final.metadata;
-    const label = TERMINAL[lanesCompleted ? 'completed' : 'failed'][ru ? 0 : 1];
+    const outcome = final.metadata.status === 'budget_capped' ? 'budget_capped' : lanesCompleted ? 'completed' : 'failed';
+    const label = final.metadata.unmerged
+      ? (ru ? 'Есть отдельные ответы. Свести их не удалось.' : 'Separate answers are available. I couldn’t combine them.')
+      : TERMINAL[outcome][ru ? 0 : 1];
     return { text: label + (ru ? ' Готово потоков ' : ' Completed lanes ') + lanesCompleted + '/' + lanesTotal,
       targetRunId: final.runId };
   }
@@ -178,13 +237,14 @@ async function inspectChat(runner, botId, replyTo, ru, messages, target) {
     return { empty: !replyTo, text: replyTo ? unknown : (ru ? 'Активных задач в этом чате не вижу.' : 'No active tasks in this chat.') };
   }
   const result = TERMINAL[run.status]?.[ru ? 0 : 1] ?? unknown;
-  const prefix = replyTo ? '' : (ru ? 'Последний запрос ' : 'Last request ') + taskTitle(runner, messages, run.id) + '. ';
+  const prefix = replyTo ? '' : (ru ? 'Последний запрос ' : 'Last request ') + taskTitle(runner, botId, messages, run.id) + '. ';
   return { text: prefix + result, targetRunId: run.id };
 }
 
 async function inspectStatus(runner, botId, replyTo, ru) {
   const { repository, servicesRef } = runner;
-  const messages = (await repository.listChatMessages(botId, { limit: 400 })).filter(m => m.botId === botId);
+  const messages = (await repository.listChatMessages(botId, { limit: 400, contextChannel: null }))
+    .filter(m => m.botId === botId && !m.metadata?.channelId && !['telegram', 'deepdive', 'selection', 'profile_note'].includes(m.metadata?.source));
   const target = replyTo && messages.find(m => m.id === replyTo.messageId);
   const factoryId = target?.metadata?.factoryMessageId ?? (target?.metadata?.factory && target.id);
   if (replyTo && !factoryId) return inspectChat(runner, botId, replyTo, ru, messages, target);

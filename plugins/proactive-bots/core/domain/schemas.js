@@ -26,6 +26,7 @@ import {
   createTriggerId,
   sanitizeSlug,
 } from '../shared/ids.js';
+import { validateAssignmentState } from '../autonomy/assignment-state.js';
 import { estimateTokens } from '../shared/hash.js';
 import { validateCronAndTimezone } from '../governor/scheduler.js';
 import {
@@ -612,6 +613,9 @@ export function validateBotManifest(raw, { now = new Date() } = {}) {
         maxWallClockMs: clampInt(bud.maxWallClockMs, 5_000, 3_600_000, DEFAULT_GOVERNANCE.budgets.maxWallClockMs),
       },
     },
+    // Owner-approved scoped reads are deliberately separate from the shared graph/tool ACL.
+    ownMemoryGrant: typeof raw.ownMemoryGrant === 'string' && /^apr_[a-z0-9]{26}$/u.test(raw.ownMemoryGrant)
+      ? raw.ownMemoryGrant : null,
     memoryScope: {
       lifeGraphReadSlices: uniqueStrings(mem.lifeGraphReadSlices, 120),
       allowedCompartments: Array.isArray(mem.allowedCompartments) && mem.allowedCompartments.length > 0
@@ -738,6 +742,7 @@ export function validateTriggerSpec(raw) {
     out.cron = {
       expression: validatedCron.expression,
       timezone: validatedCron.timezone,
+      ...(raw.cron.exactTime === true ? { exactTime: true } : {}),
     };
   } else if (kind === 'interval') {
     const everyMs = clampInt(raw.interval?.everyMs, 5_000, 86_400_000 * 30, 0);
@@ -882,6 +887,7 @@ export function validateMissionRecord(raw, { now = new Date() } = {}) {
     locality: assertEnum(raw.locality, TASK_LOCALITIES, 'mission.locality', 'CloudAutonomous'),
     status: assertEnum(raw.status, MISSION_STATUSES, 'mission.status', 'draft'),
     successCriteria: uniqueStrings(raw.successCriteria, 500),
+    ...(raw.assignment ? { assignment: validateAssignmentState(raw.assignment) } : {}),
     steps,
     currentStepIndex: clampInt(raw.currentStepIndex, 0, Math.max(0, steps.length), 0),
     linkedLifeGraphGoalIds: uniqueStrings(raw.linkedLifeGraphGoalIds, 128),
@@ -938,6 +944,7 @@ export function validateRunRecord(raw, { now = new Date() } = {}) {
       totalUsd: raw.metrics?.totalUsd === null || raw.metrics?.totalUsd === undefined
         ? null
         : clamp(raw.metrics.totalUsd, 0, 10_000, 0),
+      ...(raw.metrics?.usageIncomplete === true && { usageIncomplete: true }),
       toolCallCount: clampInt(raw.metrics?.toolCallCount, 0, 10_000, 0),
       durationMs: clampInt(raw.metrics?.durationMs, 0, 86_400_000, 0),
     },
@@ -1216,6 +1223,8 @@ export function validateBotMemoryRecord(raw, { now = new Date() } = {}) {
     );
   }
 
+  const metadata = isPlainObject(raw.metadata) ? structuredClone(raw.metadata) : undefined;
+
   return {
     id: String(raw.id ?? '').trim() || createMemoryId(),
     botId,
@@ -1236,10 +1245,21 @@ export function validateBotMemoryRecord(raw, { now = new Date() } = {}) {
     lineageEventIds: uniqueStrings(raw.lineageEventIds, 128),
     lastAccessedAt: assertIsoOrNow(raw.lastAccessedAt, nowIso),
     expiresAt: raw.expiresAt ? assertIsoOrNow(raw.expiresAt, nowIso) : null,
+    ...(metadata !== undefined ? { metadata } : {}),
     revision: clampInt(raw.revision, 0, 1_000_000, 1),
     createdAt: assertIsoOrNow(raw.createdAt, nowIso),
     updatedAt: assertIsoOrNow(raw.updatedAt, nowIso),
   };
+}
+
+// A named voice belongs to an engine. A patch that only changes engines
+// must not carry a voice with the same spelling to an unrelated provider.
+export function patchFleetSettings(current, patch, options) {
+  const merged = { ...current, ...patch, revision: (current.revision ?? 0) + 1 };
+  if (merged.defaultTtsEngineId !== current.defaultTtsEngineId && patch?.defaultTtsVoice === undefined) {
+    merged.defaultTtsVoice = '';
+  }
+  return validateFleetSettings(merged, current, options);
 }
 
 export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, { now = new Date() } = {}) {
@@ -1248,6 +1268,13 @@ export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, {
   const nowIso = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
   const softCap = clamp(src.globalSoftCapDailyUsd, 0, 10_000, fb.globalSoftCapDailyUsd);
   const hardCap = clamp(src.globalMaxUsdPerDay, softCap, 50_000, Math.max(softCap, fb.globalMaxUsdPerDay));
+
+  const defaultTtsEngineId = String(src.defaultTtsEngineId ?? fb.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech';
+  const voice = src.defaultTtsVoice ?? (defaultTtsEngineId === fb.defaultTtsEngineId ? fb.defaultTtsVoice : '');
+  const validVoice = defaultTtsEngineId === 'browser-webspeech'
+    ? /^[\p{L}\p{M}\d][\p{L}\p{M}\d._() -]{0,119}$/u
+    : /^[a-zA-Z0-9._-]{1,80}$/;
+  const defaultTtsVoice = typeof voice === 'string' && validVoice.test(voice) ? voice : '';
 
   return {
     schemaVersion: 1,
@@ -1266,7 +1293,8 @@ export function validateFleetSettings(raw = {}, base = DEFAULT_FLEET_SETTINGS, {
     quietHoursEnd: assertHHMM(src.quietHoursEnd, fb.quietHoursEnd, 'settings.quietHoursEnd'),
     allowUrgentBreakthrough: typeof src.allowUrgentBreakthrough === 'boolean' ? src.allowUrgentBreakthrough : fb.allowUrgentBreakthrough,
     dreamerCron: String(src.dreamerCron ?? fb.dreamerCron).trim() || fb.dreamerCron,
-    defaultTtsEngineId: String(src.defaultTtsEngineId ?? fb.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech',
+    defaultTtsEngineId,
+    defaultTtsVoice,
     defaultFastBrain: String(src.defaultFastBrain ?? fb.defaultFastBrain ?? '').trim().slice(0, 240),
     defaultDeepBrain: String(src.defaultDeepBrain ?? fb.defaultDeepBrain ?? '').trim().slice(0, 240),
     autoDeepDefault: typeof src.autoDeepDefault === 'boolean' ? src.autoDeepDefault : (fb.autoDeepDefault !== false),

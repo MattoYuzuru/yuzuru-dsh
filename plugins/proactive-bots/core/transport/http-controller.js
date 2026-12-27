@@ -7,8 +7,14 @@
  */
 
 import fs from 'node:fs';
+import { matchesIntegrationPlan } from '../domain/integration-grants.js';
+import { listContextualReminders } from '../governor/contextual-reminders.js';
+import { dictationInput, requireDictationInput } from '../voice-call/input-service.js';
+import { isLocalSurfaceCommand } from '../surfaces/local.js';
 import { isTaskStatus, answerTaskStatus } from '../execution/chat-progress.js';
-import { resolveChatReply, chatExtras, normalizeChatPrompt } from '../shared/chat-reply.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
+import { changeOwnMemory, grantOwnMemory } from '../memory/own-access.js';
+import { resolveChatReply, chatExtras, normalizeChatPrompt, sanitizeAttachmentMeta } from '../shared/chat-reply.js';
 import os from 'node:os';
 import path from 'node:path';
 import { listBotTemplates, instantiateTemplate } from '../domain/templates.js';
@@ -17,11 +23,13 @@ import {
   resetDotsToOnboarding,
   resolvePrimaryCompanionBot,
 } from '../domain/prime-bootstrap.js';
-import { ProactiveBotsError, PolicyDeniedError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
+import { ConflictError, ProactiveBotsError, PolicyDeniedError, SecurityInvariantError, ValidationError } from '../shared/errors.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { applyTwoSpeedEmaFeedback } from '../governor/initiative-governor.js';
 import { createPrefixedId, createRunId } from '../shared/ids.js';
 import { parseIntegrationsOverrides } from '../domain/integrations-config.js';
+import { siteAccess } from '../security/site-access.js';
+import { browserUrl, exactSite } from '../security/browser-boundary.js';
 
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15 MB
 const MAX_JSON_BODY_BYTES = 24 * 1024 * 1024; // base64 overhead for one max-size attachment + JSON
@@ -76,6 +84,26 @@ function sanitizeDownloadFilename(name) {
   return cleaned || 'attachment';
 }
 
+// New uploads have a constant-time lookup. Older versions used the original
+// file name, so preserve the directory scan for legacy entries only.
+function storedAttachmentName(dir, id) {
+  const name = `${id}_data`;
+  if (fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })) return name;
+  return fs.readdirSync(dir).find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+}
+
+async function storedAttachmentNameAsync(dir, id) {
+  const name = `${id}_data`;
+  try {
+    await fs.promises.lstat(path.join(dir, name));
+    return name;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const entries = await fs.promises.readdir(dir);
+  return entries.find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+}
+
 /**
  * Trusted server-side attachment resolver (`C1`, `H5`, `L2`).
  * NEVER trusts caller-supplied `localPath`, `mediaType`, `mimeType`, or `dshRef`!
@@ -123,8 +151,7 @@ export function resolveTrustedAttachments(rawAttachments = [], {
       const metaReal = fs.realpathSync(metaPath);
       if (!metaReal.startsWith(dirReal + path.sep)) continue;
 
-      const entries = fs.readdirSync(attachmentsDir);
-      const fileEntry = entries.find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+      const fileEntry = storedAttachmentName(attachmentsDir, id);
       if (!fileEntry) continue;
       const targetPath = path.join(attachmentsDir, fileEntry);
       const targetStat = fs.lstatSync(targetPath);
@@ -142,6 +169,7 @@ export function resolveTrustedAttachments(rawAttachments = [], {
         continue;
       }
 
+      if (meta.id !== id) continue;
       const declaredMime = String(meta?.mediaType ?? meta?.mimeType ?? 'application/octet-stream').toLowerCase().slice(0, 120);
       const fileBytes = (declaredMime.startsWith('image/') && targetStat.size <= INLINE_PREVIEW_MAX_BYTES)
         ? fs.readFileSync(targetReal)
@@ -188,6 +216,116 @@ export function resolveTrustedAttachments(rawAttachments = [], {
   return out;
 }
 
+/**
+ * Non-blocking async variant of `resolveTrustedAttachments` (`OPT-2`) using `fs.promises`.
+ * Identical validation, symlink rejection, containment, per-bot ownership, and magic-byte rules.
+ */
+export async function resolveTrustedAttachmentsAsync(rawAttachments = [], {
+  attachmentsDir,
+  botId = null,
+  allowMockAttachments = false,
+  strictOwnership = false,
+} = {}) {
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return [];
+  const out = [];
+  let dirReal = null;
+  if (attachmentsDir) {
+    try { dirReal = await fs.promises.realpath(attachmentsDir); } catch { dirReal = null; }
+  }
+
+  for (const item of rawAttachments.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id ?? '').trim();
+    if (!SERVER_ATTACHMENT_ID_RE.test(id)) {
+      if (allowMockAttachments && !item.localPath && !item.dshRef) {
+        const mediaType = String(item.mediaType ?? item.mimeType ?? 'application/octet-stream').slice(0, 120);
+        out.push({
+          id: null,
+          botId: botId ?? null,
+          kind: mediaType.toLowerCase().startsWith('image/') ? 'image' : 'file',
+          name: String(item.name || 'attachment').slice(0, 200),
+          mediaType,
+          mimeType: mediaType,
+          sizeBytes: Number(item.sizeBytes) || 0,
+        });
+      }
+      continue;
+    }
+
+    if (!dirReal) continue;
+    try {
+      const metaPath = path.join(attachmentsDir, `${id}.meta.json`);
+      const metaStat = await fs.promises.lstat(metaPath);
+      if (metaStat.isSymbolicLink() || !metaStat.isFile()) continue;
+      const metaReal = await fs.promises.realpath(metaPath);
+      if (!metaReal.startsWith(dirReal + path.sep)) continue;
+
+      const fileEntry = await storedAttachmentNameAsync(attachmentsDir, id);
+      if (!fileEntry) continue;
+      const targetPath = path.join(attachmentsDir, fileEntry);
+      const targetStat = await fs.promises.lstat(targetPath);
+      if (targetStat.isSymbolicLink() || !targetStat.isFile()) continue;
+      const targetReal = await fs.promises.realpath(targetPath);
+      if (!targetReal.startsWith(dirReal + path.sep)) continue;
+
+      const meta = JSON.parse(await fs.promises.readFile(metaReal, 'utf8'));
+
+      if (!botId || !meta?.botId || meta.botId !== botId) {
+        if (botId && meta?.botId && meta.botId !== botId) {
+          throw new PolicyDeniedError(`Foreign attachment ID "${id}" denied for bot "${botId}"`);
+        }
+        continue;
+      }
+
+      if (meta.id !== id) continue;
+      const declaredMime = String(meta?.mediaType ?? meta?.mimeType ?? 'application/octet-stream').toLowerCase().slice(0, 120);
+      const fileBytes = (declaredMime.startsWith('image/') && targetStat.size <= INLINE_PREVIEW_MAX_BYTES)
+        ? await fs.promises.readFile(targetReal)
+        : null;
+      let sniffedMime = null;
+      if (declaredMime.startsWith('image/')) {
+        if (fileBytes) {
+          sniffedMime = sniffRasterImageMime(fileBytes);
+        } else {
+          const fh = await fs.promises.open(targetReal, 'r');
+          try {
+            const head = Buffer.alloc(16);
+            const { bytesRead } = await fh.read(head, 0, 16, 0);
+            sniffedMime = sniffRasterImageMime(head.subarray(0, bytesRead));
+          } finally {
+            await fh.close();
+          }
+        }
+      }
+      const effectiveMime = (declaredMime.startsWith('image/') && (!sniffedMime || sniffedMime !== declaredMime))
+        ? 'application/octet-stream'
+        : declaredMime;
+      const isVerifiedRaster = Boolean(sniffedMime && SAFE_INLINE_IMAGE_MIMES.has(effectiveMime));
+      const previewDataUrl = isVerifiedRaster
+        ? (fileBytes
+            ? `data:${effectiveMime};base64,${fileBytes.toString('base64')}`
+            : `/api/proactive-bots/attachments?id=${encodeURIComponent(id)}&botId=${encodeURIComponent(botId)}`)
+        : null;
+
+      out.push({
+        id,
+        botId: meta.botId,
+        kind: isVerifiedRaster ? 'image' : 'file',
+        name: String(meta?.name ?? fileEntry.slice(id.length + 1) ?? 'attachment').slice(0, 200),
+        mediaType: effectiveMime,
+        mimeType: effectiveMime,
+        sizeBytes: Number(targetStat.size) || Number(meta?.sizeBytes) || 0,
+        localPath: targetReal,
+        previewDataUrl,
+        dshRef: meta?.dshRef ?? null,
+      });
+    } catch (err) {
+      if (err instanceof PolicyDeniedError) throw err;
+    }
+  }
+  return out;
+}
+
 export const API_ROUTES = Object.freeze({
   BOTS: '/api/proactive-bots/bots',
   TEMPLATES: '/api/proactive-bots/templates',
@@ -214,6 +352,31 @@ export const API_ROUTES = Object.freeze({
 });
 
 const NO_STORE = { 'cache-control': 'no-store' };
+
+async function applyApprovedGrant(services, decision, op, mutate) {
+  const { repository } = services;
+  const apply = async bot => {
+    // Both repositories clear approvals on deletion. Check inside the same
+    // bot write queue in case an id was reused while the decision was in flight.
+    // Pre-upgrade requests without a revision require a fresh review.
+    const live = await repository.getApproval(decision.id);
+    if (live?.status !== 'approved' || live.applicationStatus !== 'pending' ||
+        live.botId !== bot.id || bot.id !== op.botId || bot.status === 'archived' ||
+        !Number.isInteger(op.expectedRevision) || op.expectedRevision !== bot.revision ||
+        !op.expectedCreatedAt || op.expectedCreatedAt !== bot.createdAt) {
+      throw new ConflictError('ACCESS_CHANGED');
+    }
+    if (live.actionType === 'integration.defaults_reconcile') {
+      const current = services.resolveIntegrationsFor(await repository.getSettings());
+      if (!matchesIntegrationPlan(op, bot, current)) throw new ConflictError('ACCESS_CHANGED');
+    }
+    return mutate(bot);
+  };
+  if (typeof repository.patchBot === 'function') return repository.patchBot(op.botId, apply);
+  const bot = await repository.getBot(op.botId);
+  if (!bot) throw new ConflictError('ACCESS_CHANGED');
+  return repository.saveBot(await apply(bot), { expectedRevision: op.expectedRevision });
+}
 
 function jsonOk(payload, status = 200) {
   return Response.json({ ok: true, ...payload }, { status, headers: NO_STORE });
@@ -329,12 +492,41 @@ export class ProactiveBotsHttpController {
       { path: API_ROUTES.VAULT, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: req => this.handleVault(req) },
     ];
 
-    const disposers = routes.map(r => fetchRegistry.register(r));
+    for (const key of this.services.featureRegistry?.keys() ?? []) {
+      routes.push({
+        path: '/api/proactive-bots/' + key, methods: ['GET', 'POST'], requestBody: 'buffered',
+        fetch: request => this.handleFeature(key, request),
+      });
+    }
+    const disposers = [];
+    try {
+      for (const route of routes) disposers.push(fetchRegistry.register(route));
+    } catch (error) {
+      for (const dispose of disposers.reverse()) { try { dispose?.(); } catch {} }
+      throw error;
+    }
     return () => {
       for (const d of [...disposers].reverse()) {
         try { d?.(); } catch {}
       }
     };
+  }
+
+  async handleFeature(key, request) {
+    try {
+      const { method, signal } = request;
+      if (method !== 'GET' && method !== 'POST') throw new ValidationError('Unsupported HTTP method');
+      const query = new URL(request.url, 'http://dsh.internal').searchParams;
+      const body = method === 'POST' ? await readJsonBody(request) : {};
+      const result = await this.services.featureRegistry.invoke(key, { method, body, query, signal });
+      return jsonOk(result ?? {});
+    } catch (error) {
+      // Only public errors cross this boundary. Fetch, OS and provider failures
+      // can contain tokens, file paths or copies of a private input.
+      const safe = error instanceof ProactiveBotsError ? error :
+        new ProactiveBotsError('Dots could not complete this operation');
+      return jsonError(safe, this.services.redactor);
+    }
   }
 
   async handleBots(request) {
@@ -366,27 +558,45 @@ export class ProactiveBotsHttpController {
               : await resolvePrimaryCompanionBot(this.services.repository).catch(() => null));
         if (!bot) throw new ValidationError(`Bot not found: ${body.botId ?? body.slug ?? 'primary'}`);
 
-        const trustedAttachments = resolveTrustedAttachments(
+        const trustedAttachments = await resolveTrustedAttachmentsAsync(
           Array.isArray(body.attachments) ? body.attachments : [],
           {
-            attachmentsDir: this._getAttachmentsDir(),
+            attachmentsDir: await this._getAttachmentsDirAsync(),
             botId: bot.id,
             allowMockAttachments: Boolean(this.services.allowMockAttachments),
             strictOwnership: true,
           },
         );
-        const safeAttachments = trustedAttachments.map(a => ({
-          id: a.id ?? null,
-          kind: a.kind,
-          name: a.name,
-          mediaType: a.mediaType,
-          mimeType: a.mimeType ?? a.mediaType,
-          sizeBytes: a.sizeBytes,
-          ...(a.previewDataUrl ? { previewDataUrl: a.previewDataUrl } : {}),
-        }));
+        const safeAttachments = trustedAttachments.map(sanitizeAttachmentMeta).filter(Boolean);
         body.promptOverride = normalizeChatPrompt(body, trustedAttachments);
-        if (!trustedAttachments.length && isTaskStatus(body.promptOverride)) {
-          const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
+        let share = null;
+        if (body.contextSource != null || body.shareId != null) {
+          if (body.contextSource !== 'deepdive' || !this.services.features?.dive?.authorizeShare
+            || !body.promptOverride || trustedAttachments.length || body.replyTo || body.triggerId || body.dryRun) {
+            throw new PolicyDeniedError('Invalid DeepDive share');
+          }
+          this.services.killSwitch?.assertCanRun?.(bot.id);
+          share = await this.services.features.dive.authorizeShare({
+            botId: bot.id, body: { prompt: body.promptOverride, shareId: body.shareId },
+          });
+          if (typeof share?.localOnly !== 'boolean') throw new PolicyDeniedError('Invalid DeepDive share');
+        }
+        const localCommand = isLocalSurfaceCommand(body.promptOverride);
+        const scrub = this.services.redactor?.scrubString?.bind(this.services.redactor);
+        if (scrub && body.promptOverride && scrub(body.promptOverride) !== body.promptOverride) {
+          if (localCommand) body.promptOverride = body.promptOverride.split(/\s/u)[0];
+          else throw new PolicyDeniedError(/[А-Яа-яЁё]/u.test(body.promptOverride)
+            ? 'В сообщении обнаружен секрет. Уберите его и откройте защищённый ввод в настройках доступа.'
+            : 'A secret was detected. Remove it and use the protected input in Access settings.');
+        }
+        const status = !share && !localCommand && !trustedAttachments.length && isTaskStatus(body.promptOverride);
+        const steering = !share && !localCommand && !status && !trustedAttachments.length && body.dryRun !== true && body.promptOverride &&
+          await this.services.laneManager?.resolveChatSteering?.(bot.id, body.promptOverride, body.replyTo);
+        const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo, {
+          memoryIngestor: this.services.memoryIngestor, steeringGroupId: steering?.groupId,
+        });
+        if (replyTo && scrub && scrub(replyTo.quote) !== replyTo.quote) throw new PolicyDeniedError('Remove secrets from the quote');
+        if (status) {
           // Return a synchronous chat pair even for async clients. No typing or idle event
           // from this exchange should replace an unrelated task's running indicator.
           return jsonOk(await answerTaskStatus(this.services.botRunner, {
@@ -396,11 +606,7 @@ export class ProactiveBotsHttpController {
         if (body.dryRun !== true && bot.status !== 'active') {
           throw new PolicyDeniedError(`Bot "${bot.slug}" is ${bot.status}; only active bots can be triggered.`);
         }
-        const steering = body.dryRun !== true && !body.replyTo && body.promptOverride &&
-          this.services.laneManager?.hasActiveGroup?.(bot.id) &&
-          this.services.laneManager.classifyIncomingWhileActive(bot.id, body.promptOverride) !== 'independent';
-        if (body.async === true || steering) {
-          const replyTo = await resolveChatReply(this.services.repository, bot.id, body.replyTo);
+        if (share || body.async === true || steering) {
           this.services.killSwitch?.assertCanRun?.(bot.id);
           const runId = createRunId();
           const now = new Date();
@@ -408,13 +614,20 @@ export class ProactiveBotsHttpController {
 
           let userChatMsg = null;
           if (promptOverride && typeof this.services.repository?.appendChatMessage === 'function') {
+            // This branch persists the request before executeTick. Concurrent
+            // readers must see the same privacy decision even if startup fails.
+            if (shouldSkipMemory(promptOverride)) this.services.sqliteStore?.suppressHistory?.(bot.id, runId);
+            const extras = chatExtras(safeAttachments, replyTo);
+            if (steering) extras.metadata = { ...extras.metadata, beat: 'lane_steer', groupId: steering.groupId };
             userChatMsg = await this.services.repository.appendChatMessage({
               botId: bot.id,
               role: 'user',
-              text: promptOverride,
+              text: share?.localOnly ? (/[А-Яа-яЁё]/u.test(promptOverride)
+                ? 'DeepDive · локальный фрагмент' : 'DeepDive · local excerpt') : promptOverride,
               runId,
               dryRun: body.dryRun === true,
-              ...chatExtras(safeAttachments, replyTo),
+              ...extras,
+              ...(share ? { metadata: { source: 'deepdive', tainted: true, localOnly: share.localOnly } } : {}),
               createdAt: now.toISOString(),
             });
             if (userChatMsg) this.services.eventBus?.publish?.('chat/message', userChatMsg);
@@ -424,6 +637,7 @@ export class ProactiveBotsHttpController {
           if (steering) {
             const steerAttempt = await this.services.laneManager.tryHandleMidFlightSteering({
               bot,
+              groupId: steering.groupId,
               text: promptOverride,
               attachments: trustedAttachments,
             });
@@ -453,19 +667,26 @@ export class ProactiveBotsHttpController {
           });
           const triggers = await this.services.repository.getTriggers(bot.id).catch(() => []);
           const trigger = body.triggerId ? triggers.find(t => t.id === body.triggerId) ?? null : (triggers[0] ?? null);
-          void this.services.botRunner.executeTick({
+          const turn = this.services.botRunner.executeTick({
             bot,
-            trigger,
+            trigger: share ? null : trigger,
             promptOverride,
             triggerKind: promptOverride ? 'user_chat' : 'manual',
             directUserRequest: true,
+            trustedUserText: Boolean(!share && promptOverride && !trustedAttachments.length),
+            ...(share ? { source: 'deepdive', localOnly: share.localOnly, readOnly: true, noTools: true, tainted: true } : {}),
             dryRun: body.dryRun === true,
             runId,
             skipUserMessagePersist: Boolean(userChatMsg),
             replyTo,
             attachments: trustedAttachments,
             now,
-          }).then(result => {
+          });
+          if (share && body.async !== true) {
+            const result = await turn;
+            return jsonOk({ ...result, runId, botId: bot.id, userMessage: userChatMsg, delivery: null });
+          }
+          void turn.then(result => {
             if (result?.skipped || result?.invalidated) {
               this.services.eventBus?.publish?.('bot/activity', { botId: bot.id, runId, phase: 'idle' });
             }
@@ -490,6 +711,7 @@ export class ProactiveBotsHttpController {
       }
       if (action === 'steer_lane' && this.services.laneManager) {
         return jsonOk(await this.services.laneManager.steer({
+          ownerInput: true,
           botId: body.botId ?? null,
           groupId: body.groupId ?? null,
           laneId: body.laneId ?? null,
@@ -525,6 +747,7 @@ export class ProactiveBotsHttpController {
       const manifest = await this.services.repository.saveBot(bundle.manifest);
       const soul = await this.services.repository.saveSoul(bundle.soul);
       const triggers = await this.services.repository.saveTriggers(manifest.id, bundle.triggers);
+      this.services.dendrem?.registerBotAccessProfile?.(manifest.id, manifest.memoryScope);
       this.services.eventBus?.publish?.('bot/created', { bot: manifest });
       return jsonOk({ manifest, soul, triggers }, 201);
     } catch (error) {
@@ -558,6 +781,25 @@ export class ProactiveBotsHttpController {
       const pendingOp = decided?.pendingOperation ?? decided?.spec?.pendingOperation ?? null;
       if (decided?.status === 'approved' && pendingOp?.kind) {
         try {
+          if (pendingOp.kind === 'trust_access') {
+            const result = await this.services.features.trust.applyApproved(decided);
+            const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
+            return jsonOk({ approval, applied: true, result });
+          }
+          if (pendingOp.kind === 'browser_actions') {
+            const result = await siteAccess(this.services).applyApproved(decided);
+            const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
+            return jsonOk({ approval, applied: true, result });
+          }
+          if (pendingOp.kind === 'own_memory_read') {
+            const bot = await applyApprovedGrant(this.services, decided, pendingOp,
+              current => grantOwnMemory(this.services, current, decided));
+            if (bot?.ownMemoryGrant !== decided.id) throw new ConflictError('ACCESS_CHANGED');
+            this.services.dendrem?.registerBotAccessProfile?.(bot.id, bot.memoryScope);
+            this.services.eventBus?.publish?.('bot/updated', { bot });
+            const approval = await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true });
+            return jsonOk({ approval, applied: true, bot });
+          }
           if (pendingOp.kind === 'apply_bot_capabilities' && pendingOp.botId) {
             const applyPatch = (bot) => {
               const nextCaps = pendingOp.capabilitiesPatch
@@ -594,21 +836,17 @@ export class ProactiveBotsHttpController {
               };
             };
 
-            let updatedBot = null;
-            if (typeof this.services.repository.patchBot === 'function') {
-              updatedBot = await this.services.repository.patchBot(pendingOp.botId, applyPatch);
-            } else {
-              const existing = await this.services.repository.getBot(pendingOp.botId);
-              if (existing) {
-                updatedBot = await this.services.repository.saveBot(applyPatch(existing));
-              }
-            }
+            const updatedBot = await applyApprovedGrant(this.services, decided, pendingOp, applyPatch);
             if (!updatedBot) {
               throw new ProactiveBotsError(`Target bot "${pendingOp.botId}" not found for pending operation`, {
                 code: 'proactive_bots/not_found',
                 status: 404,
               });
             }
+            if (pendingOp.memoryScopePatch) {
+              this.services.crossBotMemory?.syncBotGrants?.(updatedBot);
+            }
+            this.services.dendrem?.registerBotAccessProfile?.(updatedBot.id, updatedBot.memoryScope);
             this.services.eventBus?.publish?.('bot/updated', { bot: updatedBot });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
               await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true, outcome: 'capabilities_applied' }).catch(() => {});
@@ -627,6 +865,19 @@ export class ProactiveBotsHttpController {
             }
             if (!pendingOp.retainLifeGraphFacts && typeof this.services.sqliteStore?.clearBotMemory === 'function') {
               this.services.sqliteStore.clearBotMemory(pendingOp.botId);
+            } else if (this.services.memoryIngestor?.clearMemory) {
+              await this.services.memoryIngestor.clearMemory({
+                botId: pendingOp.botId,
+                clearAll: true,
+                includeLifeGraph: false,
+                reason: 'bot_deleted',
+              }).catch(() => {});
+            }
+            this.services.hotBeliefState?.clear?.(pendingOp.botId);
+            this.services.dendrem?._botPolicies?.delete?.(pendingOp.botId);
+            const remainingBots = await this.services.repository.listBots({ includeArchived: false }).catch(() => []);
+            if (remainingBots.length === 0) {
+              await this.services.features?.dive?.reset?.().catch(() => {});
             }
             this.services.eventBus?.publish?.('bot/archived', { botId: pendingOp.botId, deleted: true });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
@@ -636,19 +887,42 @@ export class ProactiveBotsHttpController {
           }
 
           if (pendingOp.kind === 'cross_bot_grant' && pendingOp.botId) {
-            const grantBot = await this.services.repository.getBot(pendingOp.botId);
-            if (!grantBot) {
-              throw new ProactiveBotsError(`Target bot "${pendingOp.botId}" not found`, { code: 'proactive_bots/not_found', status: 404 });
-            }
-            const nextGrants = [...new Set([...(grantBot.memoryScope?.crossBotReadGrants ?? []), ...(pendingOp.grantBotIds ?? [])])];
-            const updatedBot = typeof this.services.repository.patchBot === 'function'
-              ? await this.services.repository.patchBot(pendingOp.botId, b => ({ ...b, memoryScope: { ...(b.memoryScope ?? {}), crossBotReadGrants: nextGrants } }))
-              : await this.services.repository.saveBot({ ...grantBot, memoryScope: { ...(grantBot.memoryScope ?? {}), crossBotReadGrants: nextGrants } });
+            const updatedBot = await applyApprovedGrant(this.services, decided, pendingOp, bot => ({
+              ...bot,
+              memoryScope: {
+                ...bot.memoryScope,
+                crossBotReadGrants: [...new Set([...(bot.memoryScope?.crossBotReadGrants ?? []), ...(pendingOp.grantBotIds ?? [])])],
+              },
+            }));
+            this.services.crossBotMemory?.syncBotGrants?.(updatedBot);
+            this.services.dendrem?.registerBotAccessProfile?.(updatedBot.id, updatedBot.memoryScope);
             this.services.eventBus?.publish?.('bot/updated', { bot: updatedBot });
             if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
               await this.services.policyGate.recordApplicationOutcome(decided.id, { applied: true, outcome: 'cross_bot_grant_applied' }).catch(() => {});
             }
             return jsonOk({ approval: decided, applied: true, bot: updatedBot });
+          }
+
+          if (pendingOp.kind === 'dive_autonomous') {
+            const res = await this.services.features?.dive?.handle?.({
+              method: 'POST',
+              body: {
+                action: 'autonomous.confirm',
+                botId: decided.botId,
+                id: pendingOp.runId,
+                stepId: pendingOp.stepId,
+                approvalId: decided.id,
+                decision: 'approve',
+                ...(typeof body.stepUpToken === 'string' ? { stepUpToken: body.stepUpToken } : {}),
+              },
+            });
+            const approval = typeof this.services.policyGate.recordApplicationOutcome === 'function'
+              ? await this.services.policyGate.recordApplicationOutcome(decided.id, {
+                  applied: true,
+                  outcome: 'dive_autonomous_confirmed',
+                })
+              : decided;
+            return jsonOk({ approval, applied: true, autonomous: res?.autonomous ?? null });
           }
         } catch (applyErr) {
           if (typeof this.services.policyGate.recordApplicationOutcome === 'function') {
@@ -660,6 +934,18 @@ export class ProactiveBotsHttpController {
           }
           throw applyErr;
         }
+      } else if (decided?.status === 'rejected' && pendingOp?.kind === 'dive_autonomous') {
+        await this.services.features?.dive?.handle?.({
+          method: 'POST',
+          body: {
+            action: 'autonomous.confirm',
+            botId: decided.botId,
+            id: pendingOp.runId,
+            stepId: pendingOp.stepId,
+            approvalId: decided.id,
+            decision: 'reject',
+          },
+        }).catch(() => {});
       }
       return jsonOk({ approval: decided });
     } catch (error) {
@@ -709,6 +995,12 @@ export class ProactiveBotsHttpController {
     } catch (error) {
       return jsonError(error, this.services.redactor);
     }
+  }
+
+  async _activeReminders(botId) {
+    const { repository, memoryIngestor, sqliteStore, dendrem } = this.services;
+    const bot = await repository.getBot(botId);
+    return listContextualReminders({ bot, store: sqliteStore, dendrem, now: memoryIngestor?.clock?.() });
   }
 
   async handleMemory(request) {
@@ -771,8 +1063,12 @@ export class ProactiveBotsHttpController {
             promptOnly,
           }, { _callerContext: { kind: 'http_owner' } });
           if (scope === 'life_graph' && Array.isArray(res.hits)) {
+            const owner = botId ? await this.services.repository.getBot(botId) : null;
+            const requester = owner ? { botId: owner.id, ...owner.memoryScope } : 'user';
             const entityNames = new Map(
               (this.services.sqliteStore?.listEntitiesRaw?.({ includeRevoked: false }) ?? [])
+                .filter(e => (!botId || owner) && this.services.dendrem.canRead(requester, e))
+                .filter(e => !promptOnly || (e.trustTier !== 'T2_PROPOSED' && e.status !== 'proposed'))
                 .map(e => [e.id, e.canonicalName]),
             );
             res = {
@@ -803,9 +1099,30 @@ export class ProactiveBotsHttpController {
         const postcards = typeof this.services.dreamer?.listPostcards === 'function'
           ? this.services.dreamer.listPostcards(16)
           : [];
+        if (scope === 'bot_memory' && botId) res.reminders = await this._activeReminders(botId);
         return jsonOk({ ...res, snapshots, postcards });
       }
       const body = await readJsonBody(request);
+      if (body.action === 'request_own_memory' || body.action === 'revoke_own_memory') {
+        if (request.method !== 'POST') throw new ValidationError('POST required');
+        return jsonOk(await changeOwnMemory(this.services, body));
+      }
+      if (body.action === 'cancel_reminder') {
+        const { botId, id, expiresAt } = body;
+        if (typeof botId !== 'string' || !SAFE_BOT_ID_RE.test(botId) || typeof id !== 'string' || !expiresAt) {
+          throw new ValidationError('Select an active reminder');
+        }
+        // Rechecking the expiry prevents stale UI from cancelling a re-armed reminder.
+        const items = await this._activeReminders(botId);
+        const live = this.services.sqliteStore.getProspectiveTrigger(id);
+        if (!items.some(item => item.id === id && item.expiresAt === expiresAt)
+          || live?.botId !== botId || live.status !== 'armed' || live.expiresAt !== expiresAt) {
+          throw new ValidationError('Reminder changed or no longer active');
+        }
+        this.services.sqliteStore.updateProspectiveTriggerStatus(id, 'cancelled');
+        this.services.eventBus?.publish?.('memory/updated', { botId });
+        return jsonOk({ cancelled: true });
+      }
       if (body.action === 'list_snapshots') {
         const rawSnapshots = typeof this.services.dreamer?.listSnapshots === 'function'
           ? this.services.dreamer.listSnapshots(16)
@@ -823,7 +1140,10 @@ export class ProactiveBotsHttpController {
         return jsonOk({ record });
       }
       if (body.action === 'forget') {
-        const res = this.services.dendrem.hardForget(body.targetId, { reason: body.reason ?? 'ui_forget' });
+        if (typeof body.targetId !== 'string' || !body.targetId.trim()) throw new ValidationError('forget requires targetId');
+        const res = this.services.dendrem.hardForget(body.targetId.trim(), {
+          botId: body.botId || undefined, reason: body.reason ?? 'ui_forget',
+        });
         this.services.eventBus?.publish?.('memory/updated', { targetId: body.targetId });
         return jsonOk(res);
       }
@@ -853,7 +1173,10 @@ export class ProactiveBotsHttpController {
       }
       if (body.action === 'clear_all') {
         // C3: Clear BOTH botMemory AND dendrem/lifeGraph so bot notes are never retained after clear_all!
-        const targetBotId = body.botId ? String(body.botId).trim() : null;
+        if (Object.hasOwn(body, 'botId') && (typeof body.botId !== 'string' || !body.botId.trim())) {
+          throw new ValidationError('Invalid botId for clear_all');
+        }
+        const targetBotId = body.botId?.trim() ?? null;
         const ingestRes = this.services.memoryIngestor?.clearMemory
           ? await this.services.memoryIngestor.clearMemory({
               botId: targetBotId,
@@ -864,12 +1187,19 @@ export class ProactiveBotsHttpController {
             })
           : null;
         let graphCleared = Boolean(!targetBotId && ingestRes?.clearedLifeGraph);
-        if (targetBotId && typeof this.services.dendrem?.clearBotGraph === 'function') {
-          await this.services.dendrem.clearBotGraph(targetBotId);
-          graphCleared = true;
-        } else if (!targetBotId && !graphCleared && typeof this.services.dendrem?.clearAll === 'function') {
-          await this.services.dendrem.clearAll();
-          graphCleared = true;
+        if (targetBotId) {
+          if (typeof this.services.dendrem?.clearBotGraph === 'function') {
+            await this.services.dendrem.clearBotGraph(targetBotId);
+            graphCleared = true;
+          }
+          this.services.hotBeliefState?.clear?.(targetBotId);
+        } else {
+          if (typeof this.services.dendrem?.clearAll === 'function') {
+            await this.services.dendrem.clearAll();
+            graphCleared = true;
+          }
+          await this.services.features?.dive?.reset?.().catch(() => {});
+          this.services.hotBeliefState?.clearAll?.();
         }
         this.services.eventBus?.publish?.('memory/updated', { botId: targetBotId, clearedAll: true });
         return jsonOk({
@@ -881,16 +1211,19 @@ export class ProactiveBotsHttpController {
         });
       }
       if (body.action === 'clear_memory') {
-        const res = this.services.memoryIngestor?.clearMemory
-          ? await this.services.memoryIngestor.clearMemory(body)
-          : { cleared: false, reason: 'memory_ingestor_unavailable' };
-        this.services.eventBus?.publish?.('memory/updated', { botId: body.botId ?? null });
-        return jsonOk({ cleared: res });
+        return jsonOk(await this.services.primeHandlers.bot_inspect_memory(
+          { ...body, op: 'clear_memory' }, { _callerContext: { kind: 'http_owner' } },
+        ));
       }
       if (body.action === 'add_bot_memory' || body.action === 'add_note') {
         const primary = !body.botId ? await resolvePrimaryCompanionBot(this.services.repository).catch(() => null) : null;
         const targetBotId = body.botId ?? primary?.id;
         if (!targetBotId) throw new ValidationError('add_bot_memory requires botId');
+        if (body.expectedRevision !== undefined || body.expectedCreatedAt !== undefined) {
+          const current = await this.services.repository.getBot(targetBotId);
+          if (current?.id !== targetBotId || current.revision !== body.expectedRevision ||
+              current.createdAt !== body.expectedCreatedAt) throw new ConflictError('ACCESS_CHANGED');
+        }
         const rawRec = body.record ?? {
           layer: body.layer ?? 'working_core',
           title: String(body.title || body.content || 'Note').trim().slice(0, 80),
@@ -984,6 +1317,7 @@ export class ProactiveBotsHttpController {
       if (request.method === 'GET') {
         return jsonOk({
           matrix: this.services.modelRouter.buildRoutingMatrixPrompt(),
+          responsiveness: this.services.botRunner?.responsiveness?.snapshot?.(),
           dailyCashUsd: this.services.cashGuard.getDailyCashUsd(),
           routes: typeof this.services.modelRouter?.listRouteOptions === 'function'
             ? this.services.modelRouter.listRouteOptions()
@@ -1050,9 +1384,10 @@ export class ProactiveBotsHttpController {
   }
 
   async _effectiveSettingsView() {
+    // Keep the revision and the integration overrides on one snapshot.
     const storedRaw = await this.services.repository.getSettings();
     const effective = typeof this.services.getEffectiveSettings === 'function'
-      ? await this.services.getEffectiveSettings()
+      ? await this.services.getEffectiveSettings(storedRaw)
       : storedRaw;
     const integrations = typeof this.services.resolveIntegrationsFor === 'function'
       ? this.services.resolveIntegrationsFor(storedRaw)
@@ -1287,69 +1622,31 @@ export class ProactiveBotsHttpController {
     }
   }
 
-  /**
-   * Plugin-agnostic Composer Voice Dictation availability probe.
-   * Priority:
-   *  1. `@local/dsh-voice-whisper` (`ctx.localVoice`) if installed & ready
-   *  2. Any registered DSH `ctx.speechToText` provider
-   *  3. `{ available: false, provider: 'none' }` (client may fall back to Web SpeechRecognition or hide mic)
-   */
   async handleDictationStatus() {
     try {
-      const ctx = this.services.ctx ?? null;
-      const localVoice = this.services.localVoice ?? this.services.callManager?._getLocalVoice?.() ?? getOptionalService(ctx, 'localVoice') ?? null;
-      if (localVoice) {
-        let st = null;
-        try {
-          st = typeof localVoice.composerStatus === 'function'
-            ? await localVoice.composerStatus({})
-            : (typeof localVoice.status === 'function' ? await localVoice.status({ mode: 'composer' }) : null);
-        } catch {
-          st = null;
-        }
-        // `localVoice` lazy-spawns its STT sidecar on first `transcribeCallChunk` call — never gate availability on warm state!
-        if (typeof localVoice.transcribeCallChunk === 'function' || Boolean(st?.engine?.ready ?? false)) {
-          return jsonOk({
-            available: true,
-            provider: 'localVoice',
-            providerLabel: '@local/dsh-voice-whisper',
-            engineWarm: Boolean(st?.engine?.ready),
-            modelId: st?.settings?.sttModelId ?? st?.engine?.modelId ?? 'gigaam-dev',
-            language: st?.settings?.language ?? 'ru',
-          });
-        }
-      }
-
-      const stt = getOptionalService(ctx, 'speechToText');
-      if (stt && typeof stt.listProviders === 'function') {
-        const providers = (stt.listProviders() ?? []).filter(Boolean);
-        if (providers.length > 0) {
-          return jsonOk({
-            available: true,
-            provider: 'speechToText',
-            providerId: providers[0].id,
-            providerLabel: providers[0].name ?? providers[0].id,
-            modelId: providers[0].id,
-            language: 'auto',
-          });
-        }
-      }
-
+      const input = dictationInput(this.services);
+      if (!input) return jsonOk({ available: false, provider: 'none', modelId: null, language: 'auto' });
+      const { local, provider, providerId, label: providerLabel } = input;
+      if (!local) return jsonOk({
+        available: true, provider, providerId, providerLabel, modelId: providerId, language: 'auto',
+      });
+      // Cold local providers are still available. Loading happens on first use.
+      let st;
+      try {
+        st = typeof local.composerStatus === 'function' ? await local.composerStatus({})
+          : await local.status?.({ mode: 'composer' });
+      } catch {}
       return jsonOk({
-        available: false,
-        provider: 'none',
-        modelId: null,
-        language: 'auto',
+        available: true, provider, providerId, providerLabel, engineWarm: Boolean(st?.engine?.ready),
+        modelId: st?.settings?.sttModelId ?? st?.engine?.modelId ?? null,
+        language: st?.settings?.language ?? 'auto',
       });
     } catch (error) {
       return jsonError(error, this.services.redactor);
     }
   }
 
-  /**
-   * Plugin-agnostic Composer Voice Dictation transcription endpoint.
-   * Reuses `@local/dsh-voice-whisper` when present or falls back to any DSH `ctx.speechToText` provider.
-   */
+  /** Send this recording only to the route selected when capture began. */
   async handleDictationTranscribe(request) {
     try {
       const body = await readJsonBody(request);
@@ -1357,49 +1654,35 @@ export class ProactiveBotsHttpController {
       if (!audioBase64) throw new ValidationError('audioBase64 is required');
       const language = body.language ? String(body.language).trim() : undefined;
       const previousText = body.previousText ? String(body.previousText).slice(-500) : '';
-
-      const ctx = this.services.ctx ?? null;
-      const localVoice = this.services.callManager?._getLocalVoice?.() ?? getOptionalService(ctx, 'localVoice') ?? null;
-
-      if (localVoice && typeof localVoice.transcribeCallChunk === 'function') {
-        const res = await localVoice.transcribeCallChunk({
-          audio: audioBase64,
-          ...(language && language !== 'auto' ? { language } : {}),
-          previousText,
-          isPartial: false,
-        });
-        return jsonOk({
-          text: String(res?.text ?? '').trim(),
-          filtered: Boolean(res?.filtered),
-          provider: 'localVoice',
-          modelId: res?.modelId ?? null,
-          latencyMs: res?.latencyMs ?? 0,
-        });
+      const input = dictationInput(this.services);
+      if (input || body.expectedProvider != null || body.expectedProviderId != null) {
+        requireDictationInput(input, body);
       }
-
-      const stt = getOptionalService(ctx, 'speechToText');
-      if (stt && typeof stt.transcribe === 'function') {
-        const providers = typeof stt.listProviders === 'function' ? (stt.listProviders() ?? []) : [];
-        const providerId = providers[0]?.id;
-        if (providerId) {
-          const bytes = Buffer.from(audioBase64, 'base64');
-          const resolved = typeof stt.resolve === 'function'
-            ? stt.resolve({ audio: bytes, providerId, language: language || 'auto' })
-            : { audio: bytes, providerId, language: language || 'auto' };
-          const res = await stt.transcribe(resolved, AbortSignal.timeout(45_000));
-          return jsonOk({
-            text: String(res?.text ?? '').trim(),
-            filtered: false,
-            provider: 'speechToText',
-            modelId: providerId,
-          });
-        }
-      }
-
-      throw new ProactiveBotsError('No host speech-to-text provider is available', {
+      if (!input) throw new ProactiveBotsError('No host speech-to-text provider is available', {
         code: 'proactive_bots/dictation_unavailable',
         status: 503,
       });
+      const { local, host, provider, providerId } = input;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)].filter(Boolean));
+      signal.throwIfAborted();
+      if (local) {
+        const res = await local.transcribeCallChunk({
+          audio: audioBase64,
+          ...(language && language !== 'auto' ? { language } : {}),
+          previousText, isPartial: false,
+        }, signal);
+        return jsonOk({
+          text: String(res?.text ?? '').trim(), filtered: Boolean(res?.filtered), provider, providerId,
+          modelId: res?.modelId ?? null, latencyMs: res?.latencyMs ?? 0,
+        });
+      }
+      const spec = { audio: Buffer.from(audioBase64, 'base64'), providerId, language: language || 'auto' };
+      const resolved = typeof host.resolve === 'function' ? host.resolve(spec) : spec;
+      if (resolved?.provider?.info?.id && resolved.provider.info.id !== providerId) {
+        throw new ConflictError('Dictation provider changed.');
+      }
+      const res = await host.transcribe(resolved, signal);
+      return jsonOk({ text: String(res?.text ?? '').trim(), filtered: false, provider, providerId, modelId: providerId });
     } catch (error) {
       return jsonError(error, this.services.redactor);
     }
@@ -1440,6 +1723,7 @@ export class ProactiveBotsHttpController {
           settings: created.settings ?? null,
         });
         if (created.manifest) {
+          this.services.dendrem?.registerBotAccessProfile?.(created.manifest.id, created.manifest.memoryScope);
           this.services.eventBus?.publish?.('bot/created', { bot: created.manifest });
         }
         if (created.welcomeMessage) {
@@ -1451,17 +1735,20 @@ export class ProactiveBotsHttpController {
         // H8/H16: FIRST increment resetEpoch and abort ALL active controllers/lanes/calls BEFORE deleting storage/SQLite!
         this.services.resetEpoch = (Number(this.services.resetEpoch) || 0) + 1;
         this.services.killSwitch?.abortAllRuns?.({ reason: 'onboarding_reset' });
+        await this.services.featureRegistry?.reset();
+        await this.services.botRunner?.drain?.();
         await this.services.laneManager?.cancelAll?.().catch?.(() => {});
         await this.services.callManager?.endAllCalls?.('onboarding_reset').catch?.(() => {});
+        this.services.hotBeliefState?.clearAll?.();
         try {
-          const dir = this._getAttachmentsDir();
-          const dirReal = fs.realpathSync(dir);
-          for (const entry of fs.readdirSync(dir)) {
+          const dir = await this._getAttachmentsDirAsync();
+          const dirReal = await fs.promises.realpath(dir);
+          for (const entry of await fs.promises.readdir(dir)) {
             const p = path.join(dir, entry);
             try {
-              const st = fs.lstatSync(p);
-              if (!st.isSymbolicLink() && st.isFile() && fs.realpathSync(p).startsWith(dirReal + path.sep)) {
-                fs.unlinkSync(p);
+              const st = await fs.promises.lstat(p);
+              if (!st.isSymbolicLink() && st.isFile() && (await fs.promises.realpath(p)).startsWith(dirReal + path.sep)) {
+                await fs.promises.unlink(p);
               }
             } catch {}
           }
@@ -1503,6 +1790,13 @@ export class ProactiveBotsHttpController {
     return dir;
   }
 
+  async _getAttachmentsDirAsync() {
+    const base = this.services.dataDir || path.join(os.homedir(), '.dsh', 'proactive-bots');
+    const dir = path.join(base, 'attachments');
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
   async handleAttachments(request) {
     try {
       const url = new URL(request.url, 'http://dsh.internal');
@@ -1512,55 +1806,40 @@ export class ProactiveBotsHttpController {
         if (!SERVER_ATTACHMENT_ID_RE.test(id)) {
           throw new ValidationError('Valid server-issued attachment id (att_*) is required');
         }
-        const dir = this._getAttachmentsDir();
-        const dirReal = fs.realpathSync(dir);
-        const files = fs.readdirSync(dir);
-        const match = files.find(f => f.startsWith(`${id}_`) && !f.endsWith('.meta.json') && !f.endsWith('.tmp'));
+        const dir = await this._getAttachmentsDirAsync();
+        const dirReal = await fs.promises.realpath(dir);
+        const match = await storedAttachmentNameAsync(dir, id);
         if (!match) {
           throw new ProactiveBotsError('Attachment not found', { code: 'proactive_bots/not_found', status: 404 });
         }
         const fullPath = path.join(dir, match);
-        const stat = fs.lstatSync(fullPath);
+        const stat = await fs.promises.lstat(fullPath);
         if (stat.isSymbolicLink() || !stat.isFile()) {
           throw new ValidationError('Invalid attachment file');
         }
-        const resolved = fs.realpathSync(fullPath);
+        const resolved = await fs.promises.realpath(fullPath);
         if (!resolved.startsWith(dirReal + path.sep)) {
           throw new ValidationError('Invalid attachment path');
         }
         let mediaType = 'application/octet-stream';
         let downloadName = match.slice(id.length + 1) || 'attachment';
         const metaPath = path.join(dir, `${id}.meta.json`);
-        if (!fs.existsSync(metaPath)) {
+        // Require an exact owner and id even when the underlying bytes look valid.
+        let meta;
+        try {
+          const metaStat = await fs.promises.lstat(metaPath);
+          if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
+            meta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8'));
+          }
+        } catch { /* Missing or unreadable metadata gives no access. */ }
+        if (meta?.id !== id || !queryBotId || meta.botId !== queryBotId) {
           throw new ProactiveBotsError('Forbidden attachment for this bot', {
-            code: 'proactive_bots/forbidden',
-            status: 403,
+            code: 'proactive_bots/forbidden', status: 403,
           });
         }
-        if (fs.existsSync(metaPath)) {
-          try {
-            const metaStat = fs.lstatSync(metaPath);
-            if (!metaStat.isSymbolicLink() && metaStat.isFile()) {
-              const meta = JSON.parse(fs.readFileSync(fs.realpathSync(metaPath), 'utf8'));
-              // C1: Enforce per-bot ownership on GET; never serve an attachment without matching botId metadata.
-              if (!meta?.botId || !queryBotId || meta.botId !== queryBotId) {
-                throw new ProactiveBotsError('Forbidden attachment for this bot', {
-                  code: 'proactive_bots/forbidden',
-                  status: 403,
-                });
-              }
-              if (meta?.mediaType || meta?.mimeType) mediaType = String(meta.mediaType ?? meta.mimeType).toLowerCase();
-              if (meta?.name) downloadName = sanitizeDownloadFilename(meta.name);
-            }
-          } catch (err) {
-            if (err instanceof ProactiveBotsError) throw err;
-            throw new ProactiveBotsError('Forbidden attachment for this bot', {
-              code: 'proactive_bots/forbidden',
-              status: 403,
-            });
-          }
-        }
-        const bytes = fs.readFileSync(resolved);
+        if (meta.mediaType || meta.mimeType) mediaType = String(meta.mediaType ?? meta.mimeType).toLowerCase();
+        if (meta.name) downloadName = sanitizeDownloadFilename(meta.name);
+        const bytes = await fs.promises.readFile(resolved);
         // H5: Verify raster magic bytes match declared image/* MIME — NEVER serve spoofed bytes inline!
         const sniffedMime = sniffRasterImageMime(bytes);
         const isSafeInline = Boolean(
@@ -1620,44 +1899,42 @@ export class ProactiveBotsHttpController {
       const id = createPrefixedId('att');
       const isImage = isVerifiedRaster;
       const kind = isImage ? 'image' : 'file';
-      const dir = this._getAttachmentsDir();
-      const targetPath = path.join(dir, `${id}_${safeName}`);
-      const tmpPath = `${targetPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
-      fs.renameSync(tmpPath, targetPath);
-
+      const dir = await this._getAttachmentsDirAsync();
+      // DSH accepts a single {data,mediaType,name} object, never positional bytes.
+      // Let the host fully decode and normalize photos before publishing a chat reference.
       let dshRef = null;
-      const attachSvc = getOptionalService(this.services.ctx ?? null, 'attachments');
-      if (attachSvc) {
+      const attachSvc = getOptionalService(this.services.ctx, 'attachments');
+      if (isImage && attachSvc) {
         try {
-          if (isImage && typeof attachSvc.saveImage === 'function') {
-            dshRef = await attachSvc.saveImage(buffer, { mediaType, name: rawName });
-          } else if (!isImage && typeof attachSvc.saveFile === 'function') {
-            dshRef = await attachSvc.saveFile(buffer, { mediaType, name: rawName });
-          }
+          const input = { data: buffer, mediaType, name: safeName };
+          dshRef = typeof attachSvc.saveImages === 'function'
+            ? (await attachSvc.saveImages([input]))[0]
+            : await attachSvc.saveImage(input);
+          if (!dshRef?.attachmentId) throw new Error('Missing image reference');
         } catch {
-          dshRef = null;
+          throw new ValidationError('Harness could not decode or store this image. Try a smaller JPEG, PNG or WebP.');
         }
+      } else if (!isImage && typeof attachSvc?.saveFile === 'function') {
+        try { dshRef = await attachSvc.saveFile({ data: buffer, name: safeName }); }
+        catch { /* Local text excerpts remain available on hosts without file support. */ }
       }
-
+      const targetPath = path.join(dir, `${id}_data`);
       const metaPath = path.join(dir, `${id}.meta.json`);
       const metaTmp = `${metaPath}.${process.pid}.tmp`;
-      fs.writeFileSync(metaTmp, JSON.stringify({
-        id,
-        botId: ownerBotId,
-        kind,
-        name: rawName,
-        mediaType,
-        mimeType: mediaType,
-        sizeBytes: buffer.length,
-        dshRef,
-      }), { mode: 0o600 });
-      fs.renameSync(metaTmp, metaPath);
+      await fs.promises.writeFile(targetPath, buffer, { mode: 0o600, flag: 'wx' });
+      try {
+        await fs.promises.writeFile(metaTmp, JSON.stringify({
+          id, botId: ownerBotId, kind, name: rawName.slice(0, 200), mediaType,
+          mimeType: mediaType, sizeBytes: buffer.length, dshRef,
+        }), { mode: 0o600, flag: 'wx' });
+        await fs.promises.rename(metaTmp, metaPath);
+      } catch (error) {
+        for (const file of [targetPath, metaTmp]) { try { await fs.promises.unlink(file); } catch {} }
+        throw error;
+      }
 
       const previewDataUrl = isVerifiedRaster
-        ? (buffer.length <= INLINE_PREVIEW_MAX_BYTES
-            ? `data:${mediaType};base64,${buffer.toString('base64')}`
-            : `${API_ROUTES.ATTACHMENTS}?id=${encodeURIComponent(id)}&botId=${encodeURIComponent(ownerBotId)}`)
+        ? `${API_ROUTES.ATTACHMENTS}?id=${encodeURIComponent(id)}&botId=${encodeURIComponent(ownerBotId)}`
         : null;
 
       return jsonOk({
@@ -1694,14 +1971,14 @@ export class ProactiveBotsHttpController {
           : await resolvePrimaryCompanionBot(this.services.repository).catch(() => null);
         if (!bot) throw new ValidationError('Bot not found for lane launch');
         const res = await lm.launchGroup({
-          bot,
+          bot, ownerInput: true, ownerLanes: true,
           originalPrompt: String(body.originalPrompt ?? body.objective ?? ''),
           ackText: body.ackText ?? '',
           lanes: Array.isArray(body.lanes) ? body.lanes : [],
-          attachments: resolveTrustedAttachments(
+          attachments: await resolveTrustedAttachmentsAsync(
             Array.isArray(body.attachments) ? body.attachments : [],
             {
-              attachmentsDir: this._getAttachmentsDir(),
+              attachmentsDir: await this._getAttachmentsDirAsync(),
               botId: bot.id,
               allowMockAttachments: Boolean(this.services.allowMockAttachments),
               strictOwnership: true,
@@ -1713,14 +1990,15 @@ export class ProactiveBotsHttpController {
       if (action === 'steer') {
         const steerBotId = body.botId ?? (await resolvePrimaryCompanionBot(this.services.repository).catch(() => null))?.id ?? null;
         return jsonOk(await lm.steer({
+          ownerInput: true,
           botId: body.botId ?? null,
           groupId: body.groupId ?? null,
           laneId: body.laneId ?? null,
           instruction: body.instruction ?? body.text ?? '',
-          attachments: resolveTrustedAttachments(
+          attachments: await resolveTrustedAttachmentsAsync(
             Array.isArray(body.attachments) ? body.attachments : [],
             {
-              attachmentsDir: this._getAttachmentsDir(),
+              attachmentsDir: await this._getAttachmentsDirAsync(),
               botId: steerBotId,
               allowMockAttachments: Boolean(this.services.allowMockAttachments),
               strictOwnership: true,
@@ -1730,6 +2008,7 @@ export class ProactiveBotsHttpController {
       }
       if (action === 'add_lane') {
         return jsonOk(await lm.addLane({
+          ownerInput: true,
           botId: body.botId ?? null,
           groupId: body.groupId ?? null,
           title: body.title,
@@ -1761,14 +2040,41 @@ export class ProactiveBotsHttpController {
       const browserAuth = this.services.browserAuth;
       const lms = this.services.lmsConnector;
       if (request.method === 'GET') {
-        const sites = vault?.listSites ? await vault.listSites() : [];
-        return jsonOk({ sites });
+        return jsonOk(await siteAccess(this.services).ownerView());
       }
       const body = await readJsonBody(request);
       const action = String(body.action ?? '').trim();
 
+      if (action === 'open_managed_chrome' || action === 'close_managed_chrome') {
+        if (request.method !== 'POST' || Object.keys(body).length !== 1 || body.action !== action ||
+          !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '')) {
+          throw new ValidationError('Invalid browser command');
+        }
+        return jsonOk({ result: await siteAccess(this.services).manageChrome(action === 'open_managed_chrome') });
+      }
+
+      if (action === 'site_access') {
+        return jsonOk({ access: await siteAccess(this.services).setAccess(body) });
+      }
+
+      if (action === 'cancel_hitl') {
+        const domain = exactSite(body.domain);
+        const result = await browserAuth?.cancelHitlLogin?.({ domain });
+        if (['hitl_pending', 'temporary_pending'].includes(vault?.getSitePublic?.(domain)?.sessionStatus?.method)) {
+          vault.recordSessionStatus(domain, { authenticated: false, method: 'cancelled' });
+        }
+        this.services.eventBus?.publish?.('vault/updated', { domain });
+        return jsonOk({ result });
+      }
+
       if (action === 'save_secret') {
         if (!vault?.saveSiteSecret) throw new ValidationError('SealedSiteVault is not available');
+        const host = exactSite(body.domain);
+        if (body.loginUrl && browserUrl(body.loginUrl, { login: true }).hostname !== host) throw new ValidationError('Incorrect login origin');
+        if (typeof body.password !== 'string' || !body.password || body.password.length > 4096 ||
+          typeof body.username !== 'string' || !body.username.trim() || body.username.length > 320) {
+          throw new ValidationError('Enter your username and password in the sign-in form');
+        }
         // Never log raw secrets/passwords!
         const site = await vault.saveSiteSecret({
           domain: body.domain,
@@ -1807,8 +2113,11 @@ export class ProactiveBotsHttpController {
 
       if (action === 'launch_hitl' || action === 'hitl_login') {
         if (!browserAuth?.launchHitlLogin) throw new ValidationError('BrowserAuthManager is not available');
+        const domain = exactSite(body.domain);
+        if (body.loginUrl && browserUrl(body.loginUrl, { login: true }).hostname !== domain) throw new ValidationError('Incorrect login origin');
+        siteAccess(this.services);
         const result = await browserAuth.launchHitlLogin({
-          domain: body.domain,
+          domain, dedicated: Boolean(browserAuth.activeEndpoint ?? browserAuth.cdpUrl),
           loginUrl: body.loginUrl,
           label: body.label,
         });
@@ -1824,7 +2133,7 @@ export class ProactiveBotsHttpController {
           ...(body.taskId !== undefined ? { taskId: String(body.taskId) } : {}),
           ...(body.limit !== undefined ? { limit: Number(body.limit) } : {}),
         };
-        const status = lms?.matchesDomain?.(domain) && lms?.query
+        const status = !browserAuth?.managed?.endpoint && lms?.isConfigured?.() && lms?.matchesDomain?.(domain) && lms?.query
           ? await lms.query('session-check', safeArgs)
           : (browserAuth?.syncHitlSession ? await browserAuth.syncHitlSession({ domain }) : { synced: false });
         this.services.eventBus?.publish?.('vault/updated', { domain });
@@ -1833,6 +2142,8 @@ export class ProactiveBotsHttpController {
 
       if (action === 'clear_site' || action === 'logout_site') {
         const domain = String(body.domain ?? '').trim();
+        if (vault?.getSitePublic?.(domain)) vault.recordSessionStatus(domain, { authenticated: false, method: 'clearing' });
+        await browserAuth?.cancelHitlLogin?.({ domain });
         const result = lms?.matchesDomain?.(domain) && lms?.clearLmsSession
           ? await lms.clearLmsSession({ keepSecret: Boolean(body.keepSecret) })
           : (browserAuth?.clearSiteSessionAndSecret
@@ -1844,6 +2155,7 @@ export class ProactiveBotsHttpController {
 
       if (action === 'wipe_all' || action === 'wipe_vault') {
         const result = vault?.wipeAll ? await vault.wipeAll() : { wiped: false };
+        await siteAccess(this.services).release();
         this.services.eventBus?.publish?.('vault/updated', { wiped: true });
         return jsonOk({ result });
       }

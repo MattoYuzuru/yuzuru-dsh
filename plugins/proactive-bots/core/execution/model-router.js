@@ -16,6 +16,7 @@
  *  - Live switching helper + RU/EN voice/chat intent parser
  */
 
+import { chatIntent } from './chat-intent.js';
 import { DEFAULT_MODEL_ROUTING_POLICY, OPENAI_272K_PRICE_CLIFF_TOKENS } from '../domain/defaults.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import {
@@ -112,19 +113,33 @@ export function applyFleetLimits(policy, settings) {
   return { ...policy, billingPolicy: levels[Math.min(botLevel, fleetLevel)] ?? 'free_only', cashGuard };
 }
 
+const CACHE_READ_PROVIDERS = new Set([
+  'deepseek-official',
+  'deepseek',
+  'deepseek-account',
+  'openai',
+  'google',
+]);
+
 export function estimateTokensFromText(text) {
   const s = String(text ?? '');
   if (!s) return 0;
-  return Math.max(1, Math.ceil(s.length / 4));
+  return Math.max(1, Math.ceil(Buffer.byteLength(s, 'utf8') / 3));
 }
 
-export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContextTokens = null) {
+export function estimateStepUsd(route, tokensIn = 0, tokensOut = 0, totalContextTokens = null, cacheRead = 0) {
   if (!route?.provider) return 0;
+  const input = Math.max(0, Number(tokensIn) || 0);
+  // Only discount cache reads explicitly reported by a supported adapter.
+  // Admission estimates deliberately assume a miss on every input token.
+  const p = providerId(route.provider);
+  const cached = CACHE_READ_PROVIDERS.has(p) && Number.isSafeInteger(cacheRead)
+    && cacheRead > 0 && cacheRead <= input ? cacheRead : 0;
   const est = estimateTurnCostUsd({
-    provider: providerId(route.provider),
+    provider: p,
     model: route.model ?? '',
     billingTier: route.billingTier || null,
-    inputTokens: Math.max(0, Number(tokensIn) || 0),
+    inputTokens: input - cached, cachedInputTokens: cached,
     outputTokens: Math.max(0, Number(tokensOut) || 0),
     totalContextTokens,
   });
@@ -214,21 +229,34 @@ function automaticEffort(desired, efforts) {
   return matchSupportedEffort(desired, ordinary.length ? ordinary : efforts);
 }
 
+// Small, matched, strict-format quantity suite (16 + 29 questions, low,
+// 2026-12-26). Keep the general estimate as half the reasoning score.
+// No changes to explicit pins, billing group, tools or quota checks.
+const CALCULATION_SAMPLE = new Map([
+  ['qwen-token-plan-individual/qwen3.8-flash', 45 / 45],
+  ['zai/glm-5.3-flash', 41 / 45],
+  ['deepseek-official/deepseek-flash', 45 / 45],
+]);
+
+// Known capabilities of host-only routes. Do not register these as default candidates.
+const HOST_ONLY_EFFORTS = new Map([
+  ['zai/glm-5.3-highspeed', ['low', 'high', 'max']],
+  ['antigravity/gemini-helium', ['low', 'medium', 'high', 'xhigh']],
+]);
+
+function referenceEfforts(provider, model) {
+  const p = providerId(provider);
+  const id = String(model).toLowerCase();
+  return HOST_ONLY_EFFORTS.get(`${p}/${id}`) ?? DEFAULT_CONNECTED_MODELS.find(
+    m => providerId(m.provider) === p && (m.id.toLowerCase() === id || m.aliases?.some(a => a.toLowerCase() === id)),
+  )?.efforts;
+}
+
 export function selectDynamicEffort(prompt, route = null, { isDirectQuick = false, supportedEfforts = null } = {}) {
   const text = String(prompt ?? '').trim();
   const lower = text.toLowerCase();
-  const resolveClamp = (desired) => {
-    let efforts = supportedEfforts;
-    if (!efforts && route?.provider && route?.model) {
-      const hit = DEFAULT_CONNECTED_MODELS.find(
-        m => providerId(m.provider) === providerId(route.provider)
-          && (m.id.toLowerCase() === String(route.model).toLowerCase()
-            || (m.aliases ?? []).some(a => a.toLowerCase() === String(route.model).toLowerCase())),
-      );
-      if (hit?.efforts?.length) efforts = hit.efforts;
-    }
-    return automaticEffort(desired, efforts);
-  };
+  const efforts = supportedEfforts ?? route?.efforts ?? (route?.model && referenceEfforts(route.provider, route.model));
+  const resolveClamp = desired => automaticEffort(desired, efforts);
 
   if (isDirectQuick) {
     return resolveClamp('low');
@@ -237,7 +265,9 @@ export function selectDynamicEffort(prompt, route = null, { isDirectQuick = fals
   const COMPLEX_EFFORT_RE = /(?:архитектур|спроектир|рефактор|дебаг|отлад|почини|исправь\s+(?:баг|ошибк|код|себя)|оптимизир|проанализируй\s+глубоко|глубок\p{L}*\s+(?:анализ|разбор|исследован|рисерч)|сравни.{0,160}таблиц|мульти[- ]?(?:агент|поток|лейн)|рисерч|исследован|бенчмарк|стратеги|аудит|инженерн|компилятор|алгоритм|миграци|architecture|architect|refactor|debug|root\s*cause|deep\s*(?:dive|analysis|research)|multi[- ]?(?:lane|source|agent|step)|benchmark|trade-?offs?|audit|migration|algorithm|synthesize|synthesis|implement\s+(?:a|the|full)|full[- ]stack)/iu;
   const TOOL_LOOKUP_RE = /(?:погод|напомн|таймер|телеграм|telegram|тг|вуз|оценк|дедлайн|lms|новост|бирж|акци|рынок|поищи|найди|проверь|посмотри|сесси|память|вчера|разговор|авториз|weather|remind|timer|grade|deadline|university|news|stock|market|search|find|check|inspect|session|memory|yesterday|auth|login)/iu;
 
-  if (COMPLEX_EFFORT_RE.test(lower)) return resolveClamp('high');
+  const intent = chatIntent(text);
+  if (intent?.kind === 'analysis' || COMPLEX_EFFORT_RE.test(lower)) return resolveClamp('high');
+  if (intent?.kind === 'web' || /(?:сравни|compare|latest|актуальн|обзор)/iu.test(text)) return resolveClamp('medium');
   if (TOOL_LOOKUP_RE.test(lower) || text.length > 140) return resolveClamp('medium');
   return resolveClamp('low');
 }
@@ -252,7 +282,8 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
 
   // flat_subscription: Qwen Token Plan Individual
   { provider: 'qwen-token-plan-individual', id: 'qwen3.8-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off', 'low', 'medium', 'high'], benchmarks: { coding: 74, research: 76, reasoning: 73, review: 72, writing: 76, speed: 96 } },
-  { provider: 'qwen-token-plan-individual', id: 'qwen3.6-flash', capabilityTiers: ['T0_REFLEX'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off'], benchmarks: { coding: 74, research: 76, reasoning: 73, review: 72, writing: 76, speed: 96 } },
+  // Off-mode smoke: missed all six required tool calls. Keep eligible for plain replies and explicit pins.
+  { provider: 'qwen-token-plan-individual', id: 'qwen3.6-flash', autoTools: false, capabilityTiers: ['T0_REFLEX'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off'], benchmarks: { coding: 74, research: 76, reasoning: 73, review: 72, writing: 76, speed: 96 } },
   { provider: 'qwen-token-plan-individual', id: 'deepseek-v4.1-flash', capabilityTiers: ['T1_WORKER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['low', 'medium', 'high', 'max'], benchmarks: { coding: 86, research: 86, reasoning: 87, review: 85, writing: 85, speed: 93 } },
   { provider: 'qwen-token-plan-individual', id: 'qwen3.8-max', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['off', 'low', 'medium', 'high'], benchmarks: { coding: 85, research: 86, reasoning: 85, review: 84, writing: 84, speed: 86 } },
   { provider: 'qwen-token-plan-individual', id: 'glm-5.4', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 92, research: 89, reasoning: 92, review: 90, writing: 87, speed: 82 } },
@@ -260,9 +291,9 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
   { provider: 'qwen-token-plan-individual', id: 'deepseek-v4-pro', capabilityTiers: ['T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER'], contextWindow: 1_000_000, maxTokens: 128_000, efforts: ['medium', 'high', 'max'], benchmarks: { coding: 95, research: 92, reasoning: 96, review: 94, writing: 90, speed: 78 } },
 
   // flat_subscription: Z.AI Coding Plan
-  { provider: 'zai', id: 'glm-5.3-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'medium', 'high'], benchmarks: { coding: 78, research: 78, reasoning: 78, review: 76, writing: 78, speed: 95 } },
+  { provider: 'zai', id: 'glm-5.3-flash', capabilityTiers: ['T0_REFLEX', 'T1_WORKER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['low', 'high', 'max'], benchmarks: { coding: 78, research: 78, reasoning: 78, review: 76, writing: 78, speed: 95 } },
   { provider: 'zai-54', id: 'glm-5.4', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 92, research: 89, reasoning: 92, review: 90, writing: 87, speed: 82 } },
-  { provider: 'zai', id: 'glm-5.3', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['medium', 'high'], benchmarks: { coding: 88, research: 86, reasoning: 88, review: 86, writing: 85, speed: 86 } },
+  { provider: 'zai', id: 'glm-5.3', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 1_000_000, maxTokens: 131_000, efforts: ['low', 'high', 'max'], benchmarks: { coding: 88, research: 86, reasoning: 88, review: 86, writing: 85, speed: 86 } },
 
   // flat_subscription: Codex
   { provider: 'codex', id: 'gpt-6.1-terra', capabilityTiers: ['T1_WORKER', 'T2_DEEP_REASONER'], contextWindow: 500_000, maxTokens: 65_536, efforts: ['low', 'medium', 'high', 'ultra'], benchmarks: { coding: 93, research: 89, reasoning: 92, review: 93, writing: 89, speed: 82 } },
@@ -278,7 +309,7 @@ export const DEFAULT_CONNECTED_MODELS = Object.freeze([
   { provider: 'antigravity', id: 'claude-opus-5-5', capabilityTiers: ['T3_ARCHITECT_PLANNER'], contextWindow: 1_000_000, maxTokens: 65_536, efforts: ['low', 'medium', 'high'], benchmarks: { coding: 96, research: 94, reasoning: 95, review: 96, writing: 97, speed: 70 } },
 
   // cash_api: DeepSeek Official (includes dynamic deepseek-v4.1-flash-1214 match)
-  { provider: 'deepseek-official', id: 'deepseek-flash', aliases: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash'], capabilityTiers: ['T1_WORKER'], contextWindow: 1_000_000, maxTokens: 384_000, efforts: ['low', 'medium', 'high', 'max'], benchmarks: { coding: 86, research: 86, reasoning: 87, review: 85, writing: 85, speed: 93 } },
+  { provider: 'deepseek-official', id: 'deepseek-flash', aliases: ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash'], capabilityTiers: ['T1_WORKER'], contextWindow: 1_000_000, maxTokens: 384_000, efforts: ['off', 'low', 'high', 'max'], benchmarks: { coding: 86, research: 86, reasoning: 87, review: 85, writing: 85, speed: 93 } },
   { provider: 'deepseek-official', id: 'deepseek-v4-pro', capabilityTiers: ['T2_DEEP_REASONER', 'T3_ARCHITECT_PLANNER'], contextWindow: 1_000_000, maxTokens: 384_000, efforts: ['medium', 'high', 'max'], benchmarks: { coding: 95, research: 92, reasoning: 96, review: 94, writing: 90, speed: 78 } },
 
   // cash_api: OpenAI & Google
@@ -372,26 +403,27 @@ export function resolveEffectiveQuotaPercent(quota, modelId = null) {
   return minPct;
 }
 
+const EFFORT_LADDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
 function effortIds(efforts) {
   if (!Array.isArray(efforts)) return [];
-  return efforts.map(e => typeof e === 'string' ? e : e?.id)
-    .filter(id => typeof id === 'string' && id.trim().length > 0);
+  const ids = efforts.map(e => typeof e === 'string' ? e : e?.id)
+    .map(id => typeof id === 'string' ? id.trim().toLowerCase() : '')
+    .filter(id => EFFORT_LADDER.includes(id));
+  return [...new Set(ids)];
 }
 
-export function matchSupportedEffort(desiredEffort, efforts = []) {
+export function matchSupportedEffort(desiredEffort, efforts) {
   const ids = effortIds(efforts);
   const desired = !desiredEffort || desiredEffort === 'auto' ? 'medium' : String(desiredEffort).toLowerCase();
-  if (!ids.length) return desired;
-  const exact = ids.find(id => id.toLowerCase() === desired);
-  if (exact) return exact;
-  const ladder = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-  const idx = ladder.indexOf(desired);
+  // An explicit empty list disables the control. Missing metadata can still be resolved at prepareCall.
+  if (!ids.length) return Array.isArray(efforts) ? undefined : desired;
+  if (ids.includes(desired)) return desired;
+  const idx = EFFORT_LADDER.indexOf(desired);
   if (idx >= 0) {
-    for (let d = 1; d < ladder.length; d++) {
-      for (const candidate of [ladder[idx - d], ladder[idx + d]]) {
-        if (!candidate) continue;
-        const hit = ids.find(id => id.toLowerCase() === candidate);
-        if (hit) return hit;
+    for (let d = 1; d < EFFORT_LADDER.length; d++) {
+      for (const candidate of [EFFORT_LADDER[idx - d], EFFORT_LADDER[idx + d]]) {
+        if (ids.includes(candidate)) return candidate;
       }
     }
   }
@@ -514,7 +546,16 @@ export function parseLiveModelSwitchIntent(rawText) {
   return parseSwitchIntent(text);
 }
 
-function buildHostModelEntry(provider, raw = {}) {
+function hostLimits(raw, fallback = {}) {
+  const first = (...values) => values.map(Number).find(n => Number.isSafeInteger(n) && n > 0);
+  return {
+    contextWindow: first(raw.contextWindow, raw.context?.contextWindow, raw.context_window,
+      fallback.contextWindow, 128_000),
+    maxTokens: first(raw.maxTokens, raw.max_output_tokens, raw.defaultMaxTokens, fallback.maxTokens, 16_384),
+  };
+}
+
+function buildHostModelEntry(provider, raw, efforts) {
   const id = String(raw.id ?? raw.model ?? '').trim();
   if (!id) return null;
   const name = String(raw.name ?? id);
@@ -529,19 +570,13 @@ function buildHostModelEntry(provider, raw = {}) {
     // Unknown naming: let the user's only route serve any tier rather than failing portability.
     tiers.add('T0_REFLEX'); tiers.add('T2_DEEP_REASONER'); tiers.add('T3_ARCHITECT_PLANNER');
   }
-  const rawEfforts = Array.isArray(raw.reasoning?.efforts)
-    ? raw.reasoning.efforts.map(e => (typeof e === 'string' ? e : e?.id)).filter(Boolean)
-    : (Array.isArray(raw.efforts) ? raw.efforts : null);
-  const efforts = rawEfforts && rawEfforts.length
-    ? [...new Set(rawEfforts.map(e => String(e).toLowerCase()))]
-    : ['off', 'low', 'medium', 'high', 'max'];
   return {
     provider: String(raw.provider ?? provider),
     id,
     name,
+    ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
     capabilityTiers: [...tiers],
-    contextWindow: Math.max(8_000, Number(raw.contextWindow ?? raw.context?.contextWindow ?? raw.context_window) || 128_000),
-    maxTokens: Math.max(1_024, Number(raw.maxTokens ?? raw.defaultMaxTokens ?? raw.max_output_tokens) || 16_384),
+    ...hostLimits(raw),
     efforts,
     benchmarks: { coding: 75, research: 75, reasoning: 75, review: 75, writing: 75, speed: fastHint ? 92 : 80 },
   };
@@ -565,6 +600,7 @@ export class ModelRouter {
     this._modelsExplicit = models !== null && models !== undefined;
     this.models = this._modelsExplicit ? structuredClone(models) : structuredClone(DEFAULT_CONNECTED_MODELS);
     this._hostDiscoveryApplied = false;
+    this._hostListsModels = false;
     this._quotaService = quotaService;
     this.cashGuard = cashGuard ?? new CashGuard({ clock });
     this.ollamaBaseUrl = ollamaBaseUrl;
@@ -603,6 +639,7 @@ export class ModelRouter {
     }
     if (this._modelsExplicit) return this.listRouteOptions();
     this._hostDiscoveryApplied = true;
+    this._hostListsModels = typeof llm.listModels === 'function';
     let providers;
     try {
       providers = await Promise.resolve(llm.listProviders());
@@ -613,18 +650,22 @@ export class ModelRouter {
     const models = [];
     const seen = new Set();
     const builtinByKey = new Map(this._builtinModels.map(m => [`${String(m.provider).toLowerCase()}/${String(m.id).toLowerCase()}`, m]));
-    for (const p of list) {
-      const pid = String(typeof p === 'string' ? p : (p?.id ?? p?.provider ?? '')).trim();
-      if (!pid) continue;
-      let listed = null;
-      if (typeof llm.listModels === 'function') {
+    const pids = list
+      .map(p => String(typeof p === 'string' ? p : (p?.id ?? p?.provider ?? '')).trim())
+      .filter(Boolean);
+    const hasListModels = typeof llm.listModels === 'function';
+    const providerCatalogs = await Promise.all(
+      pids.map(async (pid) => {
+        if (!hasListModels) return { pid, listed: null };
         try {
           const res = await Promise.resolve(llm.listModels(pid));
-          listed = Array.isArray(res) ? res : (Array.isArray(res?.models) ? res.models : []);
+          return { pid, listed: Array.isArray(res) ? res : (Array.isArray(res?.models) ? res.models : []) };
         } catch {
-          listed = [];
+          return { pid, listed: [] };
         }
-      }
+      }),
+    );
+    for (const { pid, listed } of providerCatalogs) {
       if (listed && listed.length > 0) {
         for (const raw of listed) {
           const id = String(raw?.id ?? raw?.model ?? '').trim();
@@ -634,13 +675,23 @@ export class ModelRouter {
           if (seen.has(key)) continue;
           seen.add(key);
           const builtin = builtinByKey.get(key);
-          if (builtin) models.push({ ...structuredClone(builtin), provider, id, ...(raw?.name ? { name: String(raw.name) } : {}) });
+          const listedEfforts = [raw.reasoning?.efforts, raw.reasoningEfforts, raw.efforts].find(Array.isArray);
+          const efforts = listedEfforts ? effortIds(listedEfforts) : (builtin?.efforts ?? referenceEfforts(provider, id))?.slice();
+          if (builtin) {
+            models.push({
+              ...structuredClone(builtin), provider, id,
+              ...(raw.name ? { name: String(raw.name) } : {}),
+              ...(Array.isArray(raw.inputModalities) ? { inputModalities: [...raw.inputModalities] } : {}),
+              efforts,
+              ...hostLimits(raw, builtin),
+            });
+          }
           else {
-            const entry = buildHostModelEntry(provider, raw);
+            const entry = buildHostModelEntry(provider, raw, efforts);
             if (entry) models.push(entry);
           }
         }
-      } else if (typeof llm.listModels !== 'function') {
+      } else if (!hasListModels) {
         // Adapter has no catalog API: fall back to any reference entries for this provider id.
         for (const m of this._builtinModels) {
           if (String(m.provider).toLowerCase() !== pid.toLowerCase()) continue;
@@ -669,10 +720,21 @@ export class ModelRouter {
         model: entry.id,
         id: `${entry.provider}/${entry.id}`,
         label: `${entry.id} (${entry.provider})`,
+        efforts: effortIds(entry.efforts),
+        ...(entry.inputModalities ? { inputModalities: [...entry.inputModalities] } : {}),
         billing,
         tier: Array.isArray(entry.capabilityTiers) && entry.capabilityTiers.length ? entry.capabilityTiers[0] : 'auto',
       };
     });
+  }
+
+  /** Learn capabilities from prepareCall without probing other models or changing a custom catalog. */
+  updateHostEfforts(provider, model, efforts) {
+    if (this._modelsExplicit || !Array.isArray(efforts)) return;
+    const entry = this.models.find(m => m.provider === provider && m.id === model);
+    if (!entry) return;
+    const ids = effortIds(efforts);
+    if (ids.length || !efforts.length) entry.efforts = ids;
   }
 
   // Cordis can inject localModelQuota after the router has been constructed.
@@ -757,34 +819,42 @@ export class ModelRouter {
   }
 
   /**
-   * Dynamic lookup supporting aliases such as `deepseek-v4.1-flash-1214` -> `deepseek-official/deepseek-flash`.
+   * Dynamic lookup supporting aliases such as `deepseek-v4.1-flash-1214` -> `deepseek-official/deepseek-flash`,
+   * with `providerId()` normalization fallback for `agent-hub:` / `hub-` prefixes.
    */
   findModel(provider, model) {
     const p = String(provider ?? '').trim().toLowerCase();
+    const np = providerId(p);
     const m = String(model ?? '').trim().toLowerCase();
+    const matchesProvider = (ep, strict) => !p || (strict ? ep === p : providerId(ep) === np);
 
-    // 1. Exact provider + model or alias match
-    for (const entry of this.models) {
-      const ep = entry.provider.toLowerCase();
-      const em = entry.id.toLowerCase();
-      const aliases = (entry.aliases ?? []).map(a => a.toLowerCase());
-      if ((!p || ep === p) && (em === m || aliases.includes(m))) {
-        return entry;
+    for (const strict of [true, false]) {
+      if (!strict && !p) break;
+      // 1. Exact provider (or normalized providerId fallback) + model or alias match
+      for (const entry of this.models) {
+        const ep = String(entry?.provider ?? '').toLowerCase();
+        const em = String(entry?.id ?? entry?.model ?? '').toLowerCase();
+        const aliases = (entry?.aliases ?? []).map(a => String(a ?? '').toLowerCase());
+        if (matchesProvider(ep, strict) && (em === m || aliases.includes(m))) {
+          return entry;
+        }
       }
-    }
-    // 2. Dynamic DeepSeek v4.1 flash 1214 pattern matcher
-    if (/deepseek[-_.]?v4\.1[-_.]?flash[-_.]?1214/i.test(m)) {
-      const ds = this.models.find(e =>
-        (!p || e.provider.toLowerCase() === p) && /deepseek[-_.]?(?:v4\.1[-_.]?)?flash/i.test(e.id),
-      );
-      if (ds) return ds;
-    }
-    // 3. Dynamic GLM 5.4 MAX matcher
-    if (/glm[-_.]?5\.4(?:[-_.]?max)?/i.test(m)) {
-      const glm = this.models.find(e =>
-        (!p || e.provider.toLowerCase() === p) && /glm[-_.]?5\.4/i.test(e.id),
-      );
-      if (glm) return glm;
+      // 2. Dynamic DeepSeek v4.1 flash 1214 pattern matcher
+      if (/^deepseek[-_.]?v4\.1[-_.]?flash[-_.]?1214$/i.test(m)) {
+        const ds = this.models.find(e =>
+          matchesProvider(String(e?.provider ?? '').toLowerCase(), strict)
+          && /deepseek[-_.]?(?:v4\.1[-_.]?)?flash/i.test(String(e?.id ?? e?.model ?? '')),
+        );
+        if (ds) return ds;
+      }
+      // 3. Dynamic GLM 5.4 MAX matcher
+      if (/^glm[-_.]?5\.4(?:[-_.]?max)?$/i.test(m)) {
+        const glm = this.models.find(e =>
+          matchesProvider(String(e?.provider ?? '').toLowerCase(), strict)
+          && /glm[-_.]?5\.4/i.test(String(e?.id ?? e?.model ?? '')),
+        );
+        if (glm) return glm;
+      }
     }
     return null;
   }
@@ -796,10 +866,12 @@ export class ModelRouter {
   resolveRoute({
     policy = DEFAULT_MODEL_ROUTING_POLICY,
     tier = null,
-    taskDomain = 'hybrid', // 'coding' | 'research' | 'writing' | 'orchestrator' | 'hybrid'
+    taskDomain = 'hybrid', // 'coding' | 'research' | 'writing' | 'orchestrator' | 'hybrid' | 'calculation' | 'history'
     voiceFastTrack = false,
     preferDirectApi = false, // Soft preference inside a ladder step. CLI remains eligible.
     requireExactTier = false,
+    requiresImage = false,
+    requiresTools = false,
     prompt = null,
     userPinned = true, // Pass false when checking a configured candidate via pinnedRoute.
     excludeFamilies = [],
@@ -847,6 +919,8 @@ export class ModelRouter {
     const scoreCandidate = (entry, { allowAdjacentTier = false, pinned = false } = {}) => {
       const provider = providerId(entry.provider);
       if (!provider || !entry.id) return null;
+      if (!pinned && requiresTools && entry.autoTools === false) return null;
+      if (requiresImage && Array.isArray(entry.inputModalities) && !entry.inputModalities.includes('image')) return null;
       const billingTier = entry.billingTier || classifyBillingTier(entry.provider);
       const cashSubTier = classifyCashSubTier(provider, entry.id);
       const family = detectModelFamily(entry.provider, entry.id);
@@ -923,6 +997,10 @@ export class ModelRouter {
       let qualityScore;
       if (targetTier === 'T0_REFLEX') {
         qualityScore = b.speed * 0.65 + b.reasoning * 0.20 + b.writing * 0.15;
+      } else if (taskDomain === 'calculation') {
+        const sample = CALCULATION_SAMPLE.get(providerId(entry.provider) + '/' + entry.id);
+        const reasoning = sample == null ? b.reasoning : (b.reasoning + sample * 100) / 2;
+        qualityScore = reasoning * 0.65 + b.speed * 0.30 + b.review * 0.05;
       } else if (taskDomain === 'coding') {
         qualityScore = b.coding * 0.45 + b.reasoning * 0.30 + b.review * 0.20 + b.speed * 0.05;
       } else if (taskDomain === 'research') {
@@ -954,7 +1032,8 @@ export class ModelRouter {
       // Exact tier preferred over adjacent failover tier
       const tierPenalty = inExactTier ? 0 : -8;
 
-      const totalScore = Number((qualityScore + billingBonus + headroomBonus + tierPenalty).toFixed(4));
+      const visionBonus = requiresImage && entry.inputModalities?.includes('image') ? 30 : 0;
+      const totalScore = Number((qualityScore + billingBonus + headroomBonus + tierPenalty + visionBonus).toFixed(4));
       return {
         entry,
         billingTier,
@@ -985,12 +1064,15 @@ export class ModelRouter {
     let failoverStage = 'primary';
     if (pin) {
       // A pin selects the model, never a waiver of quota, availability or price gates.
-      // Unknown models may be configured by the host and have no local catalog entry.
-      const entry = this.findModel(providerId(pin.provider), pin.model);
-      winner = scoreCandidate({
+      // A host without enumeration may support private model ids. Once the
+      // host lists its catalog, a stale pin must not be sent to a different route.
+      const strictCatalog = this._hostDiscoveryApplied && this._hostListsModels && !this._modelsExplicit;
+      const entry = this.findModel(pin.provider, pin.model) ?? (!strictCatalog && this.findModel(providerId(pin.provider), pin.model));
+      winner = !entry && strictCatalog ? null : scoreCandidate({
         ...entry,
         provider: entry && entry.provider.toLowerCase() === String(pin.provider).toLowerCase() ? entry.provider : pin.provider,
         id: entry?.id ?? pin.model,
+        efforts: entry ? entry.efforts : referenceEfforts(pin.provider, pin.model),
       }, { pinned: true });
       if (!winner) {
         const freeOnly = billingPolicy === 'free_only';
@@ -1036,6 +1118,8 @@ export class ModelRouter {
       reasoningEffort = matchSupportedEffort(requested, winner.entry.efforts);
     } else if (targetTier === 'T0_REFLEX') {
       reasoningEffort = automaticEffort('off', winner.entry.efforts);
+    } else if (taskDomain === 'calculation' || taskDomain === 'history') {
+      reasoningEffort = automaticEffort('low', winner.entry.efforts);
     } else if (prompt != null) {
       reasoningEffort = selectDynamicEffort(prompt, null, { supportedEfforts: winner.entry.efforts });
     } else {
@@ -1220,7 +1304,8 @@ export class ModelRouter {
         badge = 'FREE';
         extra = this._ollamaProbeCache.warm.has(entry.id) ? 'warm in RAM, $0' : 'local, $0';
       } else if (billingTier === 'flat_subscription') {
-        const is3p = entry.provider === 'antigravity' && (detectModelFamily(entry.provider, entry.id) === 'claude');
+        const fam = detectModelFamily(entry.provider, entry.id);
+        const is3p = providerId(entry.provider) === 'antigravity' && (fam === 'claude' || fam === 'gpt');
         badge = is3p ? 'SUB-SCARCE' : 'SUB';
         extra = remPct !== null
           ? `quota=${Math.round(remPct)}%${is3p ? ` (floor ${policy?.quotaGuard?.antigravity3pFloorPercent ?? 20}%)` : ''}`

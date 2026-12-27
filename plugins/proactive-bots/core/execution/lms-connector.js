@@ -52,7 +52,7 @@ function isReauthRequired(parsed, stderrText = '', err = null) {
   return /reauth_required|\b401\b|unauthorized|not authenticated|session expired/i.test(blob);
 }
 
-const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 const ALLOWED_STATE_VALUES = Object.freeze([
   'published',
   'archived',
@@ -72,7 +72,7 @@ function buildCliArgs(action, args = {}, { storageStatePath = null, cdpUrl = nul
   if (safeArgs.courseId !== undefined && safeArgs.courseId !== null && safeArgs.courseId !== '') {
     const cid = String(safeArgs.courseId).trim();
     if (!SAFE_ID_RE.test(cid)) {
-      throw new Error(`Invalid courseId format: ${cid}`);
+      throw new Error('Invalid courseId format');
     }
     if (action === 'course-progress') cli.push(cid);
     else cli.push('--course-id', cid);
@@ -80,7 +80,7 @@ function buildCliArgs(action, args = {}, { storageStatePath = null, cdpUrl = nul
   if (safeArgs.taskId !== undefined && safeArgs.taskId !== null && safeArgs.taskId !== '') {
     const tid = String(safeArgs.taskId).trim();
     if (!SAFE_ID_RE.test(tid)) {
-      throw new Error(`Invalid taskId format: ${tid}`);
+      throw new Error('Invalid taskId format');
     }
     cli.push('--task-id', tid);
   }
@@ -153,11 +153,13 @@ export class LmsConnector {
 
   /** Apply updated `integrations.lms` settings at runtime (from Dots Settings UI). */
   configure({ enabled, domain, label, loginUrl, scriptPath, storageStatePath, cdpUrl, pythonBin } = {}) {
+    const prevDomain = this.domain;
     if (enabled !== undefined) this.enabled = enabled === true;
     if (domain !== undefined) this.domain = validateDomainField(domain, 'integrations.lms.domain', { allowEmpty: true });
     if (label !== undefined) this.label = String(label ?? '').trim().slice(0, 100);
     if (loginUrl !== undefined || domain !== undefined) {
-      const nextLogin = loginUrl !== undefined ? loginUrl : this.loginUrl;
+      const domainChanged = domain !== undefined && this.domain !== prevDomain;
+      const nextLogin = loginUrl !== undefined ? loginUrl : (domainChanged ? '' : this.loginUrl);
       this.loginUrl = nextLogin
         ? validateUrlField(nextLogin, 'integrations.lms.loginUrl')
         : (this.domain ? `https://${this.domain}/` : '');
@@ -173,7 +175,8 @@ export class LmsConnector {
   }
 
   isConfigured() {
-    return Boolean(this.enabled && this.scriptPath && this.domain);
+    return Boolean(this.enabled && this.domain && (this.scriptPath || this.browserAuth?.managed?.endpoint
+      || this.browserAuth?.managedStatus?.().persistent));
   }
 
   matchesDomain(rawDomain) {
@@ -196,8 +199,8 @@ export class LmsConnector {
     };
   }
 
-  async _runCli(action, args = {}) {
-    if (!this.isConfigured()) {
+  async _runCli(action, args = {}, signal) {
+    if (!this.scriptPath || !this.isConfigured()) {
       return {
         ok: false,
         reauth: false,
@@ -222,6 +225,7 @@ export class LmsConnector {
     try {
       const res = await this.execFileImpl(this.pythonBin, cliArgs, {
         timeout: this.timeoutMs,
+        ...(signal ? { signal } : {}),
         maxBuffer: 4 * 1024 * 1024,
       });
       const stdout = String(res?.stdout ?? '');
@@ -292,8 +296,8 @@ export class LmsConnector {
   /**
    * Run a read-only LMS action with automatic CDP sync + sealed-vault login fallback.
    */
-  async query(action = 'performance', args = {}) {
-    if (!this.isConfigured()) {
+  async query(action = 'performance', args = {}, { signal, agent = false } = {}) {
+    if (!this.scriptPath || !this.isConfigured()) {
       return this._buildNotConfiguredResult();
     }
     const normalizedAction = String(action || 'performance').trim();
@@ -306,7 +310,13 @@ export class LmsConnector {
       };
     }
 
-    const first = await this._runCli(normalizedAction, args);
+    signal?.throwIfAborted();
+    const first = await this._runCli(normalizedAction, args, signal);
+    signal?.throwIfAborted();
+    // Agent reads cannot mutate the website vault, resync another browser or
+    // trigger a separate credentials flow through the legacy helper.
+    if (agent) return first.ok ? { ok: true, action: normalizedAction, data: first.data }
+      : { ok: false, code: first.reauth ? 'AUTH_REQUIRED' : 'LMS_QUERY_FAILED' };
     if (first.ok) {
       this.browserAuth?.sealedVault?.recordSessionStatus(this.domain, {
         authenticated: true,
@@ -321,7 +331,7 @@ export class LmsConnector {
         ok: false,
         code: first.notConfigured ? 'INTEGRATION_NOT_CONFIGURED' : 'LMS_QUERY_FAILED',
         action: normalizedAction,
-        error: first.parsed?.error?.message || first.parsed?.message || first.stderr || first.err?.message || 'LMS CLI failed',
+        error: 'LMS CLI failed',
       };
     }
 
@@ -384,7 +394,7 @@ export class LmsConnector {
       }
     } catch (err) {
       storageCleared = false;
-      storageError = err instanceof Error ? err.message : String(err);
+      storageError = 'LMS storage cleanup failed';
     }
 
     const browserCleared = this.domain && this.browserAuth?.clearSiteSessionAndSecret

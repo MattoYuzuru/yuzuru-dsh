@@ -44,6 +44,7 @@
       VAULT: '/api/proactive-bots/vault',
       ATTACHMENTS: '/api/proactive-bots/attachments',
       LANES: '/api/proactive-bots/lanes',
+      DIVE: '/api/proactive-bots/dive',
     });
 
     const HORIZON_LIST = Object.freeze(['H0_reactive', 'H1_watcher', 'H2_daily', 'H3_mission', 'H4_evergreen']);
@@ -71,6 +72,9 @@
       'narwhal',
       'manta',
       'puffer',
+      'starfish',
+      'crab',
+      'shell',
     ]);
 
     const LEGACY_MASCOT_STYLE_MAP = Object.freeze({
@@ -93,20 +97,27 @@
     const BREVITY_MODES = Object.freeze(['concise', 'balanced', 'detailed']);
     const TONE_MODES = Object.freeze(['warm', 'direct', 'playful', 'calm']);
     const FONT_SIZE_PRESETS = Object.freeze(['auto', '13', '15', '16', '18']);
-    const ONBOARDING_NAME_CHIPS = Object.freeze(['Nautilus', 'Kaito', 'Orca', 'Mira', 'Fin', 'Луна', 'Кит']);
 
     const DEFAULT_TTS_ENGINES = Object.freeze([
       // Display fallback catalog; the host `/call/engines` response overrides it (zero-cost browser fallback first).
-      { id: 'local-qwen3-tts-voicedesign', label: 'Qwen3-TTS 1.7B VoiceDesign (Local MLX)', location: 'local', ttfaMs: 160, billing: 'LOCAL', languages: ['ru', 'en'] },
-      { id: 'local-voxcpm2', label: 'VoxCPM 2 (Local 8-bit MLX)', location: 'local', ttfaMs: 650, billing: 'LOCAL', languages: ['ru', 'en'] },
-      { id: 'local-qwen3-tts-1.7b', label: 'Qwen3-TTS 1.7B CustomVoice MLX', location: 'local', ttfaMs: 280, billing: 'LOCAL', languages: ['ru', 'en'] },
-      { id: 'local-qwen3-tts-0.6b', label: 'Qwen3-TTS 0.6B MLX', location: 'local', ttfaMs: 220, billing: 'LOCAL', languages: ['ru', 'en'] },
+      { id: 'local-qwen3-tts-voicedesign', label: 'Qwen3-TTS 1.7B VoiceDesign (Local MLX)', location: 'local', ttfaMs: 160, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['prime_warm_male', 'akira_crisp_female', 'calm_analyst', 'friendly_companion'], defaultVoice: 'prime_warm_male' },
+      { id: 'local-voxcpm2', label: 'VoxCPM 2 (Local 8-bit MLX)', location: 'local', ttfaMs: 650, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['default', 'studio_male', 'studio_female'], defaultVoice: 'default' },
+      { id: 'local-qwen3-tts-1.7b', label: 'Qwen3-TTS 1.7B CustomVoice MLX', location: 'local', ttfaMs: 280, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['Vivian', 'Serena', 'Ryan', 'Aiden', 'Ono_Anna', 'Sohee'], defaultVoice: 'Serena' },
+      { id: 'local-qwen3-tts-0.6b', label: 'Qwen3-TTS 0.6B MLX', location: 'local', ttfaMs: 220, billing: 'LOCAL', languages: ['ru', 'en'],
+        voices: ['Vivian', 'Serena', 'Ryan', 'Aiden'], defaultVoice: 'Serena' },
       { id: 'local-cosyvoice3-0.5b', label: 'CosyVoice 3 (0.5B MLX)', location: 'local', ttfaMs: 300, billing: 'LOCAL', languages: ['ru', 'en'] },
       { id: 'local-silero-v5', label: 'Silero v5 (RU CPU)', location: 'local', ttfaMs: 35, billing: 'LOCAL', languages: ['ru'] },
       // Cloud TTS Engines (matching core/voice-call/tts/tts-catalog.js)
-      { id: 'openai-gpt-4o-mini-tts', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
-      { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', location: 'cloud', ttfaMs: 300, billing: 'SUB', languages: ['ru', 'en'] },
-      { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS', location: 'cloud', ttfaMs: 250, billing: 'SUB', languages: ['ru', 'en'] },
+      { id: 'openai-gpt-realtime-2.1-mini', label: 'OpenAI GPT-Realtime-2.1 mini', location: 'cloud', billing: 'CASH',
+        languages: ['ru', 'en'], voices: ['marin', 'cedar', 'coral', 'alloy', 'ash', 'ballad', 'echo', 'sage', 'shimmer', 'verse'], defaultVoice: 'marin' },
+      { id: 'openai-gpt-4o-mini-tts', legacy: true, shutdown: '2027-01-06', label: 'OpenAI TTS (gpt-4o-mini-tts)', location: 'cloud', ttfaMs: 320, billing: 'CASH', languages: ['ru', 'en'] },
+      { id: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', location: 'cloud', ttfaMs: 300, billing: 'CASH', languages: ['ru', 'en'],
+        voices: ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr'], defaultVoice: 'Kore' },
+      { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS', location: 'cloud', ttfaMs: 250, billing: 'CASH', languages: ['ru', 'en'],
+        voices: ['Kore', 'Puck', 'Aoede', 'Charon', 'Zephyr'], defaultVoice: 'Kore' },
       { id: 'fish-s3-pro', label: 'Fish S3 Pro', location: 'cloud', ttfaMs: 65, billing: 'CASH', languages: ['ru', 'en'] },
       { id: 'cartesia-sonic-3.6', label: 'Cartesia Sonic 3.6', location: 'cloud', ttfaMs: 70, billing: 'CASH', languages: ['ru', 'en'] },
       { id: 'inworld-tts-2-flash', label: 'Inworld TTS-2 Flash', location: 'cloud', ttfaMs: 95, billing: 'CASH', languages: ['ru', 'en'] },

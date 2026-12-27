@@ -8,6 +8,38 @@ sealed website login, and optional live voice calls. Everything that is specific
 machine is configured by you — no VPN endpoints, local usernames, university portals, browser
 binaries, model aliases, or timezones are baked into the source.
 
+## Try Dots 0.4.1
+
+| Goal | First step |
+|---|---|
+| Try a private follow-up | Start a new question with `Without memory.` to omit past conversation, personal recall and profile notes from this turn. Your current message still goes to the selected model. |
+| Correct a saved fact | Try `Remember that my gym membership is Silver.` followed by `Correction: my gym membership is Gold.` [Local memory commands](docs/memory-saved-command.ru.md) handle these examples without calling a model. |
+| Ask for a reminder | Send `When we discuss the trip, remind me to check my passport.` Ask `What are my active reminders?` to review topic reminders. See scheduled tasks separately. |
+| Verify web results | Ask `Read https://www.iana.org/domains/reserved and cite the two RFCs in the first paragraph.` Open the source details under the reply. [Usage](docs/usage.ru.md) distinguishes measured tokens from uncertain costs. |
+| Create a specialist | Pick one of [ten presets](docs/presets-and-progress.ru.md), choose the reply language and format, and try the editable example. |
+| Choose with a click | Send `/poll Which format? \| Short \| Step by step` or `/seats`. [A2UI cards](docs/interactive-cards.md) include a review before submitting. The theater uses simulated inventory. |
+| Find a setting | Search Dots settings for “quiet hours”, “microphone” or “budget”. [Search](docs/settings-search.ru.md) takes you to the matching control. |
+| Follow up on a promise | Enable [drafts from commitments](docs/commitment-drafts.ru.md) in Assignments and learning. After “I promised to prepare the report by Friday” you can save a draft. Review and accept a plan separately to start it. |
+| Set a goal for several days | Open **More → Assignments** and define [what counts as done](docs/assignments.ru.md). Check Today for deadline risk, progress and acceptance. |
+| Find an earlier message | Start with “Search our chat history.” Open “What the bot saw” below the answer. Use “Don’t search our chat history” to opt out for a turn. Type `/excerpts` to [choose up to 20 of your saved messages](docs/memory-episodes.ru.md). See [recall results](docs/memory-chat-results.ru.md). |
+| Teach by showing | Open **Settings → DeepDive** on macOS and try the example before sharing a window. Review a proposed skill, then type `/practice` or [walk through it by voice](docs/deepdive-practice.ru.md). |
+| Call a bot | Preview and pin a voice, interrupt it or ask it to save a note. Review [voice measurements](docs/voice-comparison.ru.md) and [Silero setup](docs/silero-setup.md). |
+| Grant access | Review [Mac and MCP](docs/access.ru.md), [a separate browser](docs/browser-access.md) and [API credentials](docs/api-vault.ru.md). Enter secrets only through the dedicated controls. |
+| Continue on your phone | Set up a private [Telegram bot](docs/telegram-remote.ru.md) and [send selected messages](docs/telegram-transfer.md). The optional Dots Cloud service can run while the Mac is asleep. |
+| Review changes over time | Enable [Dreams](docs/dreams.ru.md) for a bot to see evidence, review outcomes and undo an adjustment. |
+
+See the [research notes](docs/research.ru.md) for the reasoning behind these choices and [context budgeting](docs/context-budget.ru.md) for a breakdown of space reserved before each model call. Several detailed guides are in Russian.
+
+## Everyday use
+
+- Pick English or Russian in Settings. Each bot has a silhouette, palette, tone and reply length. Help text and instruction previews support Markdown.
+- Paste a photo or drop up to four images into chat. Choose a vision-capable model for analysis.
+- A new preset bot cannot read personal notes by default. Saving or pinning a note keeps that setting. Open **Profile → Memory → Review access** to allow relevant notes you added to this profile in direct chat, including earlier ones. **Ask about messages** sends only the question and checked excerpts. A cloud model may receive this data. **Revoke access** in the same profile stops future reads without deleting notes or recalling data already sent. The shared graph, other bots, tools and background jobs gain no access.
+- Ask “When we discuss Japan, remind me to check my passport.” Cancel it under Memory → Topic reminders. [Memory design and deletion limits (Russian)](./docs/memory.ru.md).
+- During a call, try “Save your last answer to chat” or “Hang up.” Losing an explicitly selected microphone pauses capture until reconnection or a new selection.
+- On macOS, open a separate Chrome instance from site access settings. Bind a login to one bot and an exact site. [Sign in, use the vault and revoke access](./docs/browser-access.md).
+- Check median and p95 latency in model settings. Local targets are 1.5 s for the first status or answer, 4 s for a direct answer and 45 s for a worker. Dots keeps the most recent 128 samples in memory. Provider timing varies.
+
 ## What you get
 
 - **Chief Meta-Bot "Prime" & specialist bots** — create, clone, schedule, and govern bots from
@@ -19,25 +51,24 @@ binaries, model aliases, or timezones are baked into the source.
   feedback, and a global/per-bot kill switch.
 - **Budget-aware routing (CashGuard)** — subscription-first model selection, optional custom
   model catalog, daily/monthly caps, and a hard gate on the OpenAI 272k-token price cliff.
-- **Zero-leak Secret Vault** — AES-256-GCM website credentials in the host data directory
+- **Secret Vault** — AES-256-GCM website credentials in the host data directory
   (`0600`), secret handle bindings for bots, redaction of prompts/logs/events, and HITL browser
   login without exposing passwords to the model.
 - **Optional integrations** — local/remote browser automation over CDP (opt-in; disabled by default),
   an LMS/portal helper CLI, a local bridge/cloud endpoint, MCP server/scope integration, local
   Ollama, and an optional sessions CLI.
-- **Voice Call overlay** — optional real-time call UI with STT/TTS engine fallback
-  (`browser-webspeech` works with no extra install), fast/deep brains, and barge-in.
+- **Voice Call overlay** — locks the voice after audio starts. Engine fallback is limited to
+  the first audio startup. Calls support microphone selection and barge-in.
 - **Multi-lane research & swarms**, curated bot templates, bilingual English/Russian UI.
 
 ## Requirements
 
-- DeepSeek Harness `^0.3.0-rc.1` (tested on `0.3.0-rc.4`), Node.js `>=24`.
+- DeepSeek Harness `^0.3.0-rc.1 || ^0.4.0-rc.1` and Node.js `>=24`. Tested on `0.3.0-rc.4` and `0.4.0-rc.1`. Dots has its own version range. Optional plugins may need their own updates.
 - Optional companion plugins, auto-detected when present:
   - `@local/dsh-mcp-router` exposes the `localMcpScope` Cordis service used by workers for MCP
     call policy. The plugin fails closed when a run requires MCP policy enforcement and no scope
     service is available. The service name can be changed in settings.
-  - `@local/dsh-voice-whisper` (`localVoice`) for host dictation/STT; otherwise composer
-    dictation falls back to `ctx.speechToText` if the host provides one.
+  - `@local/dsh-voice-whisper` supplies local recognition. When absent, Dots can use an existing [verified GigaAM-v4 installation](core/voice-call/stt/README.ru.md) on Apple Silicon. It starts on demand. No model downloads occur. The chat composer also supports the selected DSH speech provider, with a choice before recording.
   - A model-quota plugin exposing `localModelQuota` for quota-aware routing (optional).
 - No sibling plugin is required for the core UI, memory, scheduling, vault, or security plane.
 
@@ -296,11 +327,7 @@ browser CLI installation.
   untrusted/proposed until confirmed.
 - The built-in model benchmark catalog/tariff table is curated for common providers; unknown
   provider IDs default to `cash_api` unless you supply `models.catalog` with a `billingTier`.
-- Cloud browser adapter and vault-broker HTTP/browser helpers exist as building blocks; their
-  deployment drivers are not wired in this release. DNS rebinding protections rely on pinned
-  host allowlists and HTTPS; arbitrary third-party MCP/web content must still be treated as
-  untrusted.
+- Cloud reads of public pages require a separately configured Dots Cloud service and an isolated Steel browser. Login sessions stay local. Treat third-party web and MCP content as untrusted.
 - `localMcpScope` enforcement comes from `@local/dsh-mcp-router`; without it, workers fail closed
   when MCP/read-only policy enforcement is required.
-- Platform-specific local TTS sidecars (MLX/Silero) and local STT engines are optional; the
-  plugin works without them using `browser-webspeech` and host STT fallbacks.
+- Live microphone calls require a local recognizer. Browser speech is a separate output choice. Selecting a voice and engine keeps the output pinned across the call. If the chosen engine becomes unavailable, inspect the voice controls.

@@ -352,7 +352,12 @@ async function listenLoopback(server) {
 
 async function closeServer(server) {
   if (!server) return;
-  await new Promise(resolve => server.close(() => resolve()));
+  // Chromium may leave a speculative connection open before it sends an HTTP
+  // request. Stop listening first, then release every socket on this fixture.
+  await new Promise(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
 }
 
 async function probeAgentChrome(cdpUrl = CDP_URL) {
@@ -1096,13 +1101,7 @@ test('Story 4: Multimodal PNG + Markdown untrusted attachment blocks and 3-turn 
   let runtime = null;
 
   try {
-    let beatIdx = 0;
-    const llm = makeMockLlm(() => {
-      if (beatIdx++ === 0) {
-        return '{"mode":"ack_then_deep","status":"Проверяю вложения","effort":"medium"}\nСекунду, открываю схему и спеку.';
-      }
-      return 'Проверил приложенную схему PNG и Markdown-спеку.';
-    });
+    const llm = makeMockLlm(() => 'Проверил приложенную схему PNG и Markdown-спеку.');
     const ctx = createMockHostCtx({ storageDomain, llm });
     runtime = await createProactiveBotsRuntime(
       ctx,
@@ -1161,7 +1160,7 @@ test('Story 4: Multimodal PNG + Markdown untrusted attachment blocks and 3-turn 
       },
     });
     assert.equal(trigRes.status, 200);
-    assert.ok(llm.calls.length >= 2, `Expected Beat-1 + Beat-2 LLM calls, got ${llm.calls.length}`);
+    assert.equal(llm.calls.length, 1, 'Photo analysis requires only one model call');
 
     const beat2Call = llm.calls[llm.calls.length - 1];
     assert.ok(!beat2Call.system.includes(mdContent), 'Markdown attachment must NEVER enter trusted system prompt');
@@ -1179,8 +1178,8 @@ test('Story 4: Multimodal PNG + Markdown untrusted attachment blocks and 3-turn 
       String(trustedUploaded[0].previewDataUrl || '').startsWith('data:image/png;base64,'),
       'Uploaded PNG must resolve with verified data:image/png;base64 previewDataUrl',
     );
-    // Record whether BotRunner attached an image block when dshRef is null (known gap reported to orchestrator)
-    assert.equal(typeof hasUploadedImageBlock, 'boolean');
+    assert.equal(hasUploadedImageBlock, true, 'A verified photo must reach the requested model');
+    assert.equal(userMsg.content.find(b => b.type === 'image').data, TINY_PNG_BYTES.toString('base64'));
 
     // 4b. 3-turn Dual-Brain Voice Call trajectory with 2 parallel System-2 tasks, barge_in, Call Summary & DendrEM memory
     const deepInvocations = [];

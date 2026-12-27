@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+# Optional amd64 overlay. Build the unchanged Dockerfile.cpu (or Dockerfile)
+# from the same checkout first. No model or user configuration in this layer.
+ARG DOTS_BASE_IMAGE=localhost/dsh-dots-cpu:readback-base
+FROM ${DOTS_BASE_IMAGE} AS wheels
+USER root
+COPY deploy/readback/requirements.txt /tmp/readback.txt
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ && apt-get update && apt-get install -y --no-install-recommends python3-venv ca-certificates \
+ && python3 -m venv /tmp/installer && python3 -m venv --without-pip /opt/dots-piper \
+ && /tmp/installer/bin/python -m pip --disable-pip-version-check --python /opt/dots-piper/bin/python \
+    install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/readback.txt
+
+FROM ${DOTS_BASE_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 libgomp1 ffmpeg util-linux \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=wheels /opt/dots-piper /opt/dots-piper
+COPY deploy/readback/speak.py deploy/readback/voices.sha256 deploy/readback/probe.mjs /opt/dots-readback/
+COPY --chown=10001:10001 src /app/src
+USER 10001:10001
+RUN OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/prlimit --as=1342177280 -- \
+    /opt/dots-piper/bin/python -IB -c 'from piper_tts import PiperVoice; import onnxruntime; onnxruntime.disable_telemetry_events()' \
+ && /usr/bin/ffmpeg -hide_banner -encoders | grep -q libopus

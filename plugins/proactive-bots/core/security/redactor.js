@@ -25,10 +25,14 @@ function escapeRegExp(str) {
 function buildSecretVariants(rawSecret) {
   const s = String(rawSecret ?? '');
   if (s.length < 4) return [];
-  const variants = new Set([s]);
+  const variants = new Set([s, JSON.stringify(s).slice(1, -1)]);
   try {
     const urlEncoded = encodeURIComponent(s);
-    if (urlEncoded.length >= 4) variants.add(urlEncoded);
+    if (urlEncoded.length >= 4) {
+      variants.add(urlEncoded);
+      variants.add(urlEncoded.replace(/%[A-F0-9]{2}/g, match => match.toLowerCase()));
+      variants.add(new URLSearchParams([['q', s]]).toString().slice(2));
+    }
   } catch {
     // ignore invalid surrogate sequences
   }
@@ -59,7 +63,7 @@ export class RedactionEngine {
   }
 
   unregisterSecret(handle) {
-    this._registered.delete(String(handle ?? 'secret'));
+    if (!this._registered.delete(String(handle ?? 'secret'))) return;
     this._rebuildRegexes();
   }
 
@@ -87,7 +91,7 @@ export class RedactionEngine {
     let out = String(input ?? '');
     if (!out) return out;
     for (const { re, replacement } of this._compiled) {
-      out = out.replace(re, replacement);
+      out = out.replace(re, () => replacement);
     }
     for (const [re, replacement] of HIGH_ENTROPY_PATTERNS) {
       out = out.replace(re, replacement);
@@ -104,9 +108,9 @@ export class RedactionEngine {
 
     if (value instanceof Error) {
       return {
-        name: value.name,
+        name: this.scrubString(value.name),
         message: this.scrubString(value.message),
-        ...(value.code ? { code: value.code } : {}),
+        ...(value.code ? { code: this.scrub(value.code, seen) } : {}),
       };
     }
     if (Array.isArray(value)) {
@@ -114,7 +118,9 @@ export class RedactionEngine {
     }
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = this.scrub(v, seen);
+      Object.defineProperty(out, this.scrubString(k), {
+        value: this.scrub(v, seen), enumerable: true, configurable: true, writable: true,
+      });
     }
     return out;
   }

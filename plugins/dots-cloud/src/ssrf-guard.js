@@ -254,9 +254,10 @@ export async function assertSafePublicUrl(urlStr, { dnsLookup = undefined } = {}
 /**
  * Issue a minimal GET against a URL using ONLY the already-validated IP addresses via a
  * custom DNS lookup. No second resolver call is made, so DNS rebinding cannot affect the
- * probe. Only response status and Location header are retained; the body is discarded.
+ * probe. The default probe discards the body. Scoped browser reads consume the
+ * bounded response on this very connection instead of requesting the URL twice.
  */
-export function pinnedRedirectProbe({ url, hostname, port, isHttps, addresses, timeoutMs = 10_000, signal = null, path: reqPath = null } = {}) {
+export function pinnedRedirectProbe({ url, hostname, port, isHttps, addresses, timeoutMs = 10_000, signal = null, path: reqPath = null, consumeResponse = null } = {}) {
   return new Promise((resolve, reject) => {
     const pinned = Array.isArray(addresses) ? addresses.filter(a => a && a.address && !isPrivateOrReservedIp(a.address)) : []
     if (pinned.length === 0) {
@@ -291,6 +292,7 @@ export function pinnedRedirectProbe({ url, hostname, port, isHttps, addresses, t
         port,
         path: pathAndQuery,
         method: 'GET',
+        agent: false, // Never reuse a connection established with a different lookup.
         headers: {
           accept: 'text/html,application/xhtml+xml,*/*;q=0.5',
           'user-agent': 'dsh-dots-cloud-ssrf-preflight/1.0',
@@ -307,6 +309,11 @@ export function pinnedRedirectProbe({ url, hostname, port, isHttps, addresses, t
         settled = true
         const status = Number(res.statusCode || 0)
         const location = res.headers?.location ?? null
+        if (consumeResponse && status === 200) {
+          resolve(Promise.resolve().then(() => consumeResponse(res))
+            .then(resource => ({ status, resource })).finally(() => res.destroy()))
+          return
+        }
         try { res.destroy() } catch {}
         resolve({ status, location })
       })
@@ -332,7 +339,9 @@ export async function validateRedirectChain(startUrl, {
   timeoutMs = 10_000,
   signal = null,
   requestFn = null,
+  assertUrl = null,
 } = {}) {
+  assertUrl?.(startUrl)
   let current = await resolveSafePublicUrl(startUrl, { dnsLookup })
   const visited = new Set()
   const probe = requestFn || ((ctx) => pinnedRedirectProbe(ctx))
@@ -372,6 +381,7 @@ export async function validateRedirectChain(startUrl, {
       } catch {
         throw makeError('Blocked malformed redirect Location header', 'SSRF_INVALID_REDIRECT')
       }
+      assertUrl?.(nextUrl)
       current = await resolveSafePublicUrl(nextUrl, { dnsLookup })
       continue
     }

@@ -2,14 +2,15 @@
  * Unified Streaming TTS Router (`tts-router.js`).
  *
  * Features:
- *  - Mid-call engine hot-swap (next clause switches seamlessly without dropping the call!)
+ *  - Per-call voice lock at first output, reset by explicit user selection
  *  - Pre-warm hook (`prewarm()`) on call start
- *  - Automatic Cloud -> Local -> `browser-webspeech` fallback when credentials or sidecar are absent
+ *  - Live calls fall back only to local engines before first output
  *  - Yandex SpeechKit v3 >=200-char clause coalescer awareness
  *  - Stat-only `listEngines()` with `configured` booleans & live `RamGuard` status (ZERO key leakage!)
  *  - Clean `AbortSignal` cancellation & `dispose()`
  */
 
+import { OPENAI_SPEECH_ENGINE } from './openai-speech.js';
 import { RamGuard } from '../ram-guard.js';
 import { getTtsEngineMeta, listTtsCatalog, TTS_CATALOG } from './tts-catalog.js';
 import { isCloudEngineConfigured } from './credential-resolver.js';
@@ -20,7 +21,6 @@ import { LocalMlxTtsProvider } from './providers/local-mlx-tts.js';
 const FALLBACK_CHAIN = Object.freeze([
   'local-qwen3-tts-voicedesign',
   'local-voxcpm2',
-  'openai-gpt-4o-mini-tts',
   'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-tts',
   'fish-s3-pro',
@@ -30,10 +30,62 @@ const FALLBACK_CHAIN = Object.freeze([
   'browser-webspeech',
 ]);
 
+// Use fixed-speaker or reference-based models for live fallback. A generative
+// VoiceDesign prompt can produce different speakers for two adjacent clauses.
+const CALL_FALLBACKS = Object.freeze([
+  'local-qwen3-tts-0.6b', 'local-voxcpm2', 'local-qwen3-tts-1.7b', 'browser-webspeech',
+]);
+
+function isAudioChunk(chunk, meta) {
+  if (meta.location === 'browser') return chunk?.format === 'webspeech_directive' && Boolean(chunk.text);
+  const pcm = chunk?.audioBase64 || chunk?.pcm16Base64;
+  if (typeof pcm !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm)) return false;
+  const bytes = Buffer.byteLength(pcm, 'base64');
+  return bytes >= 2 && bytes % 2 === 0;
+}
+
+// Bound time to *playable* audio, not just HTTP headers. Abort the provider
+// and stop waiting even when a stalled adapter ignores its cancellation signal.
+async function* liveAudio(start, signal, firstAudioMs) {
+  const deadline = new AbortController();
+  const combined = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  combined.throwIfAborted();
+  const stream = start(combined);
+  const cancelled = Promise.withResolvers();
+  const onAbort = () => cancelled.reject(combined.reason);
+  combined.addEventListener('abort', onAbort, { once: true });
+  let timeoutMs = firstAudioMs;
+  let finished = false;
+  let timer;
+  try {
+    while (true) {
+      combined.throwIfAborted();
+      timer = setTimeout(() => deadline.abort(Object.assign(new Error('Voice stream timed out'), {
+        code: 'TTS_TIMEOUT',
+      })), timeoutMs);
+      const { done, value } = await Promise.race([stream.next(), cancelled.promise]);
+      clearTimeout(timer);
+      if (done) {
+        finished = true;
+        return;
+      }
+      yield value;
+      timeoutMs = 10_000;
+    }
+  } finally {
+    clearTimeout(timer);
+    combined.removeEventListener('abort', onAbort);
+    if (!finished) {
+      deadline.abort();
+      void stream.return().catch(() => {});
+    }
+  }
+}
+
 const MALE_VOICES = new Set([
   'prime_warm_male', 'calm_analyst', 'studio_male',
   'charon', 'fenrir', 'orus', 'puck',
-  'echo', 'ash', 'verse',
+  'echo', 'ash', 'verse', 'cedar',
   'filipp', 'ermil', 'zahar', 'alexander',
   'ryan', 'aiden', 'aidar', 'eugene',
   'dennis', 'alex', 'yuri', 'daniel', 'pninz6obpgdqgcfmajgb',
@@ -42,7 +94,7 @@ const MALE_VOICES = new Set([
 const FEMALE_VOICES = new Set([
   'akira_crisp_female', 'studio_female',
   'kore', 'aoede', 'leda', 'zephyr',
-  'coral', 'sage', 'shimmer', 'alloy',
+  'coral', 'sage', 'shimmer', 'alloy', 'marin',
   'alena', 'jane', 'omazh', 'marina',
   'vivian', 'serena', 'ono_anna', 'sohee',
   'xenia', 'baya', 'kseniya',
@@ -58,6 +110,7 @@ const ALL_CATALOG_PRESET_VOICES = new Set(
 const ENGINE_GENDER_VOICE = Object.freeze({
   'gemini-3.8-flash-tts': { male: 'Charon', female: 'Kore' },
   'gemini-3.8-flash-lite-tts': { male: 'Charon', female: 'Kore' },
+  'openai-gpt-realtime-2.1-mini': { male: 'cedar', female: 'marin' },
   'openai-gpt-4o-mini-tts': { male: 'echo', female: 'coral' },
   'yandex-speechkit-v3': { male: 'filipp', female: 'alena' },
   'inworld-tts-2-flash': { male: 'Alex', female: 'Elena' },
@@ -92,7 +145,7 @@ export function resolveVoiceForEngine(requestedVoice, targetEngineId, { language
     return { voice: meta.defaultVoice, mappedFrom: null };
   }
 
-  if (meta.location === 'browser' && !ALL_CATALOG_PRESET_VOICES.has(clean.toLowerCase()) && !detectVoiceGender(clean)) {
+  if (meta.location === 'browser' && !ALL_CATALOG_PRESET_VOICES.has(clean.toLowerCase())) {
     return { voice: clean.slice(0,120), mappedFrom: null };
   }
 
@@ -131,10 +184,12 @@ export class TtsRouter {
    *   redactor?: object,
    *   env?: object,
    *   fetchImpl?: Function,
+   *   webSocketImpl?: typeof WebSocket,
    *   ramGuard?: RamGuard,
    *   geminiProvider?: GeminiTtsProvider,
    *   cloudProvider?: CloudTtsProvider,
    *   localProvider?: LocalMlxTtsProvider,
+   *   firstAudioTimeoutMs?: number,
    *   defaultEngineId?: string,
    *   defaultVoice?: string | null,
    *   defaultStyle?: string | null,
@@ -148,6 +203,8 @@ export class TtsRouter {
     redactor = null,
     env = process.env,
     fetchImpl = null,
+    webSocketImpl,
+    onRealtimeTiming, onRealtimeReady,
     ramGuard = null,
     geminiProvider = null,
     cloudProvider = null,
@@ -156,6 +213,7 @@ export class TtsRouter {
     defaultVoice = null,
     defaultStyle = null,
     defaultSpeed = 1.0,
+    firstAudioTimeoutMs = 6_000,
     ttsPythonPath = null,
   } = {}) {
     this.ctx = ctx;
@@ -163,11 +221,15 @@ export class TtsRouter {
     this.vaultBroker = vaultBroker;
     this.redactor = redactor;
     this.env = env;
+    this.firstAudioTimeoutMs = firstAudioTimeoutMs;
+    // Optional in-process, numeric diagnostics for the owner's QA.
+    this.onRealtimeTiming = onRealtimeTiming;
+    this.onRealtimeReady = onRealtimeReady;
     this.ramGuard = ramGuard ?? new RamGuard({ fetchImpl });
 
     const credDeps = { ctx, credentials, vaultBroker, redactor, env, fetchImpl };
     this.geminiProvider = geminiProvider ?? new GeminiTtsProvider(credDeps);
-    this.cloudProvider = cloudProvider ?? new CloudTtsProvider(credDeps);
+    this.cloudProvider = cloudProvider ?? new CloudTtsProvider({ ...credDeps, webSocketImpl });
     this.localProvider = localProvider ?? new LocalMlxTtsProvider({
       ramGuard: this.ramGuard,
       fetchImpl,
@@ -179,7 +241,7 @@ export class TtsRouter {
     const initVoice = resolveVoiceForEngine(defaultVoice, this.activeEngineId);
     this.activeVoice = defaultVoice ? initVoice.voice : (initMeta?.defaultVoice ?? null);
     this.activeStyle = defaultStyle;
-    this.activeSpeed = Number.isFinite(defaultSpeed) ? defaultSpeed : 1.0;
+    this.activeSpeed = Math.max(0.5, Math.min(initMeta.maxSpeed ?? 2, Number.isFinite(defaultSpeed) ? defaultSpeed : 1.0));
 
     // Separate user-preferred engine/voice from transient runtime fallbacks so Call #2 restores preference cleanly!
     this._preferredEngineId = this.activeEngineId;
@@ -188,6 +250,7 @@ export class TtsRouter {
     this._preferredSpeed = this.activeSpeed;
 
     this._yandexCoalescers = new Map(); // turnKey -> YandexClauseCoalescer
+    this._callSpeech = new Map(); // callId -> { language, selected }, replaced on explicit switch
     this._cooldownUntilByEngine = new Map(); // engineId -> epochMs (e.g. 5m cooldown after HTTP 429)
     this._callStickyFallback = new Map(); // callId -> { requestedEngineId, fallbackEngineId, fallbackVoice, fallbackReason, voiceMappedFrom }
     this._lastRuntimeMeta = {
@@ -223,9 +286,12 @@ export class TtsRouter {
       cloudProvider: this.cloudProvider, defaultEngineId: this._preferredEngineId,
       defaultVoice: this._preferredVoice, defaultStyle: this._preferredStyle,
       defaultSpeed: this._preferredSpeed,
+      firstAudioTimeoutMs: this.firstAudioTimeoutMs,
+      onRealtimeTiming: this.onRealtimeTiming, onRealtimeReady: this.onRealtimeReady,
     });
     // No implicit transfer to another cloud account. Only on-device alternatives.
-    scoped.callFallbacks = ['local-qwen3-tts-0.6b', 'local-voxcpm2', 'browser-webspeech'];
+    scoped.callFallbacks = CALL_FALLBACKS;
+    scoped.localOnly = this.localOnly;
     scoped.failedEngines = new Set();
     scoped._cooldownUntilByEngine = this._cooldownUntilByEngine;
     return scoped;
@@ -255,9 +321,9 @@ export class TtsRouter {
   }
 
   setCallFallback(callId, { requestedEngineId, fallbackEngineId, voice = null, fallbackReason = null, language = 'ru' } = {}) {
-    if (!callId || !fallbackEngineId) return null;
+    if (!callId || !fallbackEngineId || this.hasVoiceOutput(callId)) return null;
     const meta = getTtsEngineMeta(fallbackEngineId);
-    if (!meta) return null;
+    if (!meta || ((this.localOnly || this.callFallbacks) && meta.location === 'cloud')) return null;
     const resolved = resolveVoiceForEngine(voice ?? this.activeVoice, meta.id, { language });
     const entry = {
       requestedEngineId: requestedEngineId || this.activeEngineId,
@@ -292,12 +358,37 @@ export class TtsRouter {
     return { ...this._lastRuntimeMeta };
   }
 
-  async resolveBestAvailableEngine(preferredEngineId = null, { sttModelId = 'gigaam-dev', activeSttRamMb = null } = {}) {
+  hasVoiceOutput(callId) {
+    return Boolean(this._callSpeech.get(callId)?.selected);
+  }
+
+  get localOnly() {
+    return this._localOnly ?? false;
+  }
+
+  set localOnly(value) {
+    this._localOnly = Boolean(value);
+    if (this._localOnly) {
+      this._cloudRequests?.abort(new Error('Cloud speech disabled'));
+      this._cloudRequests = null;
+    }
+  }
+
+  async resolveBestAvailableEngine(preferredEngineId = null, { sttModelId = 'gigaam-dev', activeSttRamMb = null, language } = {}) {
     const ordered = [];
+    // Only the optional, explicitly installed Russian pack participates in
+    // automatic selection. Never download weights or change voice mid-call.
+    if (preferredEngineId === 'auto' && language === 'ru') {
+      try {
+        const status = await this.localProvider.runtimeManager?.health?.('local-silero-v5');
+        if (status?.ready && status.offlineRussianPack) ordered.push('local-silero-v5');
+      } catch { /* use the existing on-device candidates */ }
+    }
     if (preferredEngineId && preferredEngineId !== 'auto' && getTtsEngineMeta(preferredEngineId)) {
       ordered.push(preferredEngineId);
     }
-    for (const id of FALLBACK_CHAIN) {
+    const candidates = preferredEngineId === 'auto' ? CALL_FALLBACKS : (this.callFallbacks ?? FALLBACK_CHAIN);
+    for (const id of candidates) {
       if (!ordered.includes(id)) ordered.push(id);
     }
     const nowMs = Date.now();
@@ -305,7 +396,7 @@ export class TtsRouter {
       const cooldownUntil = this._cooldownUntilByEngine.get(candidateId) ?? 0;
       if (cooldownUntil > nowMs) continue;
       const meta = getTtsEngineMeta(candidateId);
-      if (!meta) continue;
+      if (!meta || (this.localOnly && meta.location === 'cloud')) continue;
       if (meta.location === 'browser') return meta.id;
       if (meta.location === 'local') {
         const avail = await this.localProvider.isAvailable(meta.id).catch(() => false);
@@ -341,6 +432,7 @@ export class TtsRouter {
     }
     const prevEngineId = this.activeEngineId;
     const prevVoice = this.activeVoice;
+    if (fallbackFrom && this.hasVoiceOutput(callId)) return this.getActiveConfig();
     this.activeEngineId = meta.id;
 
     let voiceMappedFrom = null;
@@ -363,9 +455,8 @@ export class TtsRouter {
     }
 
     if (style !== undefined) this.activeStyle = style;
-    if (speed !== undefined && Number.isFinite(speed)) {
-      this.activeSpeed = Math.max(0.5, Math.min(2.0, Number(speed)));
-    }
+    else if (prevEngineId !== meta.id) this.activeStyle = null;
+    this.activeSpeed = Math.max(0.5, Math.min(meta.maxSpeed ?? 2, Number.isFinite(speed) ? speed : this.activeSpeed));
 
     if (!fallbackFrom) {
       // Explicit user/caller selection updates preferred config and clears sticky fallbacks
@@ -374,8 +465,14 @@ export class TtsRouter {
       this._preferredStyle = this.activeStyle;
       this._preferredSpeed = this.activeSpeed;
       this.failedEngines?.clear();
-      if (callId) this._callStickyFallback.delete(callId);
-      else this._callStickyFallback.clear();
+      if (callId) {
+        this.clearCallCoalescers(callId);
+        this._callSpeech.set(callId, { language, selected: null, mappedVoice: Boolean(voiceMappedFrom) });
+      } else {
+        this._clearSpeech();
+        this._callStickyFallback.clear();
+        this._yandexCoalescers.clear();
+      }
     } else if (callId) {
       this._callStickyFallback.set(callId, {
         requestedEngineId: fallbackFrom,
@@ -401,14 +498,107 @@ export class TtsRouter {
     return this.getActiveConfig();
   }
 
+  // Only forCall() scopes with an active, configured call can prepare.
+  // prewarm(), engine listing, microphone partials and background work never
+  // open a Realtime socket. At most one one-shot session per scoped call.
+  async prepareRealtime({ callId, turnId = null, signal, authorize } = {}) {
+    const state = this._callSpeech.get(callId);
+    if (!this.callFallbacks || !state || !signal || signal.aborted ||
+        this.activeEngineId !== OPENAI_SPEECH_ENGINE || this.localOnly || this._callStickyFallback.has(callId) ||
+        this.failedEngines.has(this.activeEngineId) || !this.cloudProvider.prepareRealtime ||
+        typeof authorize !== 'function' || (this._cooldownUntilByEngine.get(this.activeEngineId) ?? 0) > Date.now() ||
+        (state.selected && state.selected.engineId !== this.activeEngineId)) return false;
+    // A turn may arrive during the call-start handshake. Adopt that single
+    // reservation rather than racing a second WebSocket or credential lookup.
+    const existing = state.preparation;
+    if (existing && !existing.controller.signal.aborted && existing.warm?.active !== false &&
+        (turnId === null || existing.turnId === null || existing.turnId === turnId)) {
+      if (existing.turnId === null && turnId) {
+        existing.turnId = turnId;
+        const revoke = () => existing.controller.abort();
+        signal.addEventListener('abort', revoke, { once: true });
+        existing.detach = () => signal.removeEventListener('abort', revoke);
+      }
+      return existing.result.promise;
+    }
+    this.discardPreparation(callId);
+    state.lifetime ??= new AbortController();
+    this._cloudRequests ??= new AbortController();
+    const pending = { turnId, authorize, controller: new AbortController(), result: Promise.withResolvers() };
+    state.preparation = pending;
+    const release = () => {
+      pending.detach?.();
+      if (state.preparation === pending) state.preparation = null;
+      pending.result.resolve(false);
+    };
+    let ready = false;
+    const lifetime = AbortSignal.any([signal, pending.controller.signal, state.lifetime.signal, this._cloudRequests.signal]);
+    // Bound a stalled credential service separately from the socket's idle TTL.
+    const timer = setTimeout(() => pending.controller.abort(), this.firstAudioTimeoutMs);
+    try {
+      const warm = await this.cloudProvider.prepareRealtime({
+        callId, voice: state.selected?.voice ?? this.activeVoice, speed: this.activeSpeed, signal: lifetime, authorize,
+      });
+      if (!warm || lifetime.aborted || state.preparation !== pending) {
+        warm?.close();
+        return false;
+      }
+      clearTimeout(timer);
+      pending.warm = warm;
+      warm.done.then(release);
+      ready = await warm.ready;
+      return ready;
+    } catch {
+      // A preparatory failure must not change the selected voice or submit
+      // any text. The normal clause request still has its own deadline.
+      return false;
+    } finally {
+      clearTimeout(timer);
+      pending.result.resolve(ready);
+      if (!pending.warm?.active) release();
+      try { this.onRealtimeReady?.(ready); } catch { /* diagnostics only */ }
+    }
+  }
+
+  discardPreparation(callId, turnId) {
+    const state = this._callSpeech.get(callId);
+    const pending = state?.preparation;
+    if (!pending || (turnId && pending.turnId !== turnId)) return;
+    state.preparation = null;
+    pending.controller.abort();
+  }
+
+  _takePreparation(callId, turnId) {
+    const state = this._callSpeech.get(callId);
+    const pending = state?.preparation;
+    if (!pending || pending.turnId !== turnId) return;
+    state.preparation = null;
+    if (pending.warm?.active) return { warm: pending.warm, prepareAuthorization: pending.authorize };
+    // The first clause won a race with setup. Never open a second socket later.
+    pending.controller.abort();
+  }
+
+  discardTurn(callId, turnId) {
+    this.discardPreparation(callId, turnId);
+    this._yandexCoalescers.delete(JSON.stringify([callId, turnId]));
+  }
+
+  _clearSpeech() {
+    for (const state of this._callSpeech.values()) state.lifetime?.abort();
+    this._callSpeech.clear();
+  }
+
   clearCallCoalescers(callId) {
     if (!callId) return;
     this._callStickyFallback.delete(callId);
-    const prefix = `${callId}:`;
-    for (const key of [...this._yandexCoalescers.keys()]) {
-      if (key === callId || key.startsWith(prefix)) {
-        this._yandexCoalescers.delete(key);
-      }
+    this._callSpeech.get(callId)?.lifetime?.abort();
+    this._callSpeech.delete(callId);
+    for (const [key, entry] of this._yandexCoalescers) {
+      if (entry.callId === callId) this._yandexCoalescers.delete(key);
+    }
+    if (this._callSpeech.size === 0 && this._cloudRequests) {
+      this._cloudRequests.abort(new Error('Call ended'));
+      this._cloudRequests = null;
     }
   }
 
@@ -443,7 +633,7 @@ export class TtsRouter {
         let ramCheck = null;
 
         if (entry.location === 'cloud') {
-          configured = await isCloudEngineConfigured(entry, credDeps);
+          configured = !this.localOnly && await isCloudEngineConfigured(entry, credDeps);
         } else if (entry.location === 'local') {
           const [avail, ram] = await Promise.all([
             this.localProvider.isAvailable(entry.id).catch(() => false),
@@ -476,6 +666,8 @@ export class TtsRouter {
           pricingNote: entry.pricingNote,
           voices: [...entry.voices],
           defaultVoice: entry.defaultVoice,
+          ...(entry.legacy ? { legacy: true, shutdown: entry.shutdown } : {}),
+          ...(entry.maxSpeed ? { maxSpeed: entry.maxSpeed } : {}),
           recommendedFor: entry.recommendedFor,
           configured: Boolean(configured),
           available: Boolean(configured && (ramCheck ? ramCheck.allowed : true)),
@@ -495,11 +687,16 @@ export class TtsRouter {
    * Pre-warm selected engine on call start (warms local sidecar under RamGuard or checks cloud creds).
    */
   async prewarm(engineId = this.activeEngineId, { signal, sttModelId = 'gigaam-dev', activeSttRamMb = null } = {}) {
+    signal?.throwIfAborted?.();
     const meta = getTtsEngineMeta(engineId);
     if (!meta) return { ready: false, engineId, reason: 'unknown_engine' };
 
     if (meta.location === 'browser') {
       return { ready: true, engineId: meta.id, location: 'browser' };
+    }
+    if (this.localOnly && meta.location === 'cloud') {
+      return { ready: false, engineId: meta.id, reason: 'cloud_disabled',
+        fallbackEngineId: await this._pickBestAvailableFallback(meta.id, { sttModelId, activeSttRamMb }) };
     }
 
     const cooldownUntil = this._cooldownUntilByEngine.get(meta.id) ?? 0;
@@ -516,8 +713,9 @@ export class TtsRouter {
 
     if (meta.location === 'cloud') {
       const configured = meta.provider === 'gemini'
-        ? await this.geminiProvider.isAvailable(meta.id)
-        : await this.cloudProvider.isAvailable(meta.id);
+        ? await this.geminiProvider.isAvailable(meta.id, { signal })
+        : await this.cloudProvider.isAvailable(meta.id, { signal });
+      signal?.throwIfAborted();
       return {
         ready: configured,
         engineId: meta.id,
@@ -528,9 +726,15 @@ export class TtsRouter {
 
     // Local MLX / Silero sidecar warm-up under RamGuard
     try {
-      const res = await this.localProvider.prepare(meta.id, signal, { sttModelId, activeSttRamMb });
+      if (this.localProvider.isAvailable && !await this.localProvider.isAvailable(meta.id)) {
+        throw new Error('Local voice unavailable');
+      }
+      const res = await this.localProvider.prepare(meta.id, signal, {
+        sttModelId, activeSttRamMb, ...(this.localOnly ? { localFilesOnly: true } : {}),
+      });
       return { ready: true, engineId: meta.id, location: 'local', ...res };
     } catch (error) {
+      signal?.throwIfAborted?.();
       const fallbackEngineId = error?.ramCheck?.fallbackEngineId
         ?? await this._pickBestAvailableFallback(meta.id, { sttModelId, activeSttRamMb });
       return {
@@ -546,12 +750,12 @@ export class TtsRouter {
 
   async _pickBestAvailableFallback(excludeId, { sttModelId = 'gigaam-dev', activeSttRamMb = null } = {}) {
     const nowMs = Date.now();
-    for (const candidateId of FALLBACK_CHAIN) {
+    for (const candidateId of this.callFallbacks ?? FALLBACK_CHAIN) {
       if (candidateId === excludeId) continue;
       const cooldownUntil = this._cooldownUntilByEngine.get(candidateId) ?? 0;
       if (cooldownUntil > nowMs) continue;
       const meta = getTtsEngineMeta(candidateId);
-      if (!meta) continue;
+      if (!meta || (this.localOnly && meta.location === 'cloud')) continue;
       if (meta.location === 'browser') return meta.id;
       if (meta.location === 'cloud') {
         const ok = meta.provider === 'gemini'
@@ -569,6 +773,7 @@ export class TtsRouter {
   }
 
   async *_synthesizeWithEngine(engineId, {
+    callId, turnId, authorizeRealtime,
     text,
     voice,
     language,
@@ -601,12 +806,19 @@ export class TtsRouter {
     }
 
     if (meta.provider === 'gemini') {
-      yield* this.geminiProvider.synthesizeStream({ text, engineId: meta.id, voice, style, signal });
+      // The router owns fallback. Hidden per-clause retries would change the
+      // billed model on a later sentence while reporting the original engine.
+      yield* this.geminiProvider.synthesizeStream({
+        text, engineId: meta.id, voice, style, signal, allowModelFallback: false,
+      });
       return;
     }
 
     if (meta.location === 'cloud') {
       yield* this.cloudProvider.synthesizeStream({
+        ...(engineId === OPENAI_SPEECH_ENGINE && this.callFallbacks ? {
+          callId, ...this._takePreparation(callId, turnId), authorizeRealtime, onRealtimeTiming: this.onRealtimeTiming,
+        } : {}),
         text,
         engineId: meta.id,
         voice,
@@ -628,312 +840,244 @@ export class TtsRouter {
         speed,
         sttModelId,
         activeSttRamMb,
+        ...(this.localOnly ? { localFilesOnly: true } : {}),
         signal,
       });
       return;
     }
   }
 
-  /**
-   * Stream audio chunks for a prosodic clause with seamless fallback (Cloud -> Local -> browser-webspeech)
-   * and Yandex >=200-char block coalescing keyed strictly by `${callId}:${turnId}`.
-   */
   async *synthesizeClause({
-    text,
-    engineId = null,
-    voice = null,
-    language = 'ru',
-    style = null,
-    speed = null,
-    callId = 'default',
-    turnId = 'turn_0',
-    clauseIndex = 0,
-    charStart = 0,
-    charEnd = 0,
-    isFinal = false,
-    sttModelId = 'gigaam-dev',
-    activeSttRamMb = null,
-    signal = undefined,
+    text, engineId = null, voice = null, language = 'ru', style = null, speed = null,
+    callId = 'default', turnId = 'turn_0', clauseIndex = 0, charStart = 0, charEnd = 0,
+    isFinal = false, sttModelId = 'gigaam-dev', activeSttRamMb = null, signal, authorizeRealtime,
   }) {
     signal?.throwIfAborted?.();
     const cleanText = String(text ?? '').trim();
-    if (!cleanText) return;
-
-    const requestedId = engineId || this.activeEngineId;
-    const requestedMeta = getTtsEngineMeta(requestedId) ?? getTtsEngineMeta('browser-webspeech');
-
-    // Yandex SpeechKit v3 billing guard: coalesce short non-final clauses up to >= 200 chars
-    // M3: Strictly key coalescer by `${callId}:${turnId}` and track exact charStart/charEnd/clauseIndex span!
-    const coalescerKey = `${callId || 'default'}:${turnId}`;
-    let effectiveText = cleanText;
-    let effectiveCharStart = charStart;
-    let effectiveCharEnd = charEnd;
-    let effectiveClauseIndex = clauseIndex;
-    if (requestedMeta.id === 'yandex-speechkit-v3') {
-      let entry = this._yandexCoalescers.get(coalescerKey);
-      if (!entry) {
-        entry = {
-          coalescer: new YandexClauseCoalescer({ minChars: requestedMeta.coalesceMinChars ?? 200 }),
-          firstCharStart: charStart,
-          lastCharEnd: charEnd,
-          lastClauseIndex: clauseIndex,
-        };
-        this._yandexCoalescers.set(coalescerKey, entry);
-      } else {
-        entry.lastCharEnd = Math.max(entry.lastCharEnd, charEnd);
-        entry.lastClauseIndex = clauseIndex;
-      }
-      const batch = entry.coalescer.push(cleanText, { isFinal });
-      if (!batch) {
-        if (isFinal) this._yandexCoalescers.delete(coalescerKey);
-        return; // Held until >= 200 chars or final clause
-      }
-      effectiveText = batch;
-      effectiveCharStart = entry.firstCharStart;
-      effectiveCharEnd = entry.lastCharEnd;
-      effectiveClauseIndex = entry.lastClauseIndex;
-      if (isFinal) {
-        this._yandexCoalescers.delete(coalescerKey);
-      } else {
-        // Reset span start for next buffered segment
-        entry.firstCharStart = charEnd;
-      }
+    if (!cleanText) {
+      if (isFinal) yield* this.finalizeTurn({ callId, turnId, signal });
+      return;
     }
 
-    const effectiveVoice = voice ?? (requestedId === this.activeEngineId ? this.activeVoice : requestedMeta.defaultVoice);
-    const effectiveStyle = style ?? this.activeStyle;
-    const effectiveSpeed = Number.isFinite(speed) ? speed : this.activeSpeed;
+    const state = this._callSpeech.get(callId) ?? { language, selected: null };
+    this._callSpeech.set(callId, state);
+    const requestedId = state.selected?.requestedEngineId || engineId || this.activeEngineId;
+    const requestedMeta = getTtsEngineMeta(requestedId) ?? getTtsEngineMeta('browser-webspeech');
+    const request = {
+      callId, turnId, requestedMeta, state, language, sttModelId, activeSttRamMb, authorizeRealtime,
+      voice: voice ?? (requestedId === this.activeEngineId ? this.activeVoice : requestedMeta.defaultVoice),
+      style: style ?? this.activeStyle,
+      speed: Number.isFinite(speed) ? speed : this.activeSpeed,
+      clauseIndex, charStart, charEnd,
+    };
 
-    yield* this._streamWithFallback({
-      callId,
-      requestedMeta,
-      effectiveText,
-      effectiveVoice,
-      effectiveStyle,
-      effectiveSpeed,
-      language,
-      turnId,
-      clauseIndex: effectiveClauseIndex,
-      charStart: effectiveCharStart,
-      charEnd: effectiveCharEnd,
-      isFinal,
-      sttModelId,
-      activeSttRamMb,
-      signal,
-    });
+    // Dispatch the first live phrase immediately. Keep billing-aware batches
+    // for the rest, only while SpeechKit is actually speaking this call.
+    const actualId = state.selected?.engineId ?? this.getCallFallback(callId)?.fallbackEngineId ?? requestedMeta.id;
+    const key = JSON.stringify([callId, turnId]);
+    let entry = this._yandexCoalescers.get(key);
+    const coalesce = actualId === 'yandex-speechkit-v3' && !this.localOnly &&
+      !this.failedEngines?.has(actualId) && (!this.callFallbacks || state.lastSpokenTurn === turnId);
+    if (entry || coalesce) {
+      entry ??= {
+        callId, request,
+        coalescer: new YandexClauseCoalescer({ minChars: requestedMeta.coalesceMinChars ?? 200 }),
+      };
+      entry.request.charEnd = Math.max(entry.request.charEnd, charEnd);
+      entry.request.clauseIndex = clauseIndex;
+      const batch = entry.coalescer.push(cleanText, { isFinal: isFinal || !coalesce });
+      if (!batch) {
+        this._yandexCoalescers.set(key, entry);
+        return;
+      }
+      this.discardTurn(callId, turnId);
+      yield* this._streamWithFallback({ ...entry.request, text: batch, isFinal, signal });
+      return;
+    }
+    yield* this._streamWithFallback({ ...request, text: cleanText, isFinal, signal });
   }
 
-  /**
-   * Shared fallback-protected clause synthesis helper used by both `synthesizeClause` and `finalizeTurn`.
-   * Locks per-call sticky fallback so clauses NEVER flip-flop voices mid-turn or mid-call,
-   * maps voice persona/gender across fallback engines, and treats empty 0-chunk streams as failures.
-   */
-  async *_streamWithFallback({
-    callId = 'default',
-    requestedMeta,
-    effectiveText,
-    effectiveVoice,
-    effectiveStyle,
-    effectiveSpeed,
-    language,
-    turnId,
-    clauseIndex,
-    charStart,
-    charEnd,
-    isFinal,
-    sttModelId,
-    activeSttRamMb,
-    signal,
-  }) {
-    const sticky = callId ? this._callStickyFallback.get(callId) : null;
-    const stickyMatchesRequest = Boolean(sticky && sticky.requestedEngineId === requestedMeta.id);
+  async *finalizeTurn({ callId = 'default', turnId = 'turn_0', signal } = {}) {
+    const entry = this._yandexCoalescers.get(JSON.stringify([callId, turnId]));
+    if (!entry) return;
+    this.discardTurn(callId, turnId);
+    signal?.throwIfAborted?.();
+    const text = entry.coalescer.flush();
+    if (text) yield* this._streamWithFallback({ ...entry.request, text, isFinal: true, signal });
+  }
 
-    // Build ordered candidate list: if this call already locked a sticky fallback for requestedMeta,
-    // stay strictly on that fallback voice for the remainder of the call (zero mid-turn flip-flopping!).
-    const candidates = [];
-    if (stickyMatchesRequest) {
-      candidates.push(sticky.fallbackEngineId);
-    } else {
-      candidates.push(requestedMeta.id);
+  async *_playableAudio(meta, isFallback, request) {
+    const { sttModelId, activeSttRamMb, signal } = request;
+    if (isFallback && meta.location === 'cloud') {
+      const provider = meta.provider === 'gemini' ? this.geminiProvider : this.cloudProvider;
+      if (!await provider.isAvailable(meta.id, { signal })) throw new Error('Cloud voice unavailable');
     }
-    for (const fb of this.callFallbacks ?? (stickyMatchesRequest ? [] : FALLBACK_CHAIN)) {
-      if (stickyMatchesRequest && fb === requestedMeta.id) continue;
-      if (!candidates.includes(fb)) candidates.push(fb);
-    }
-
-    let lastError = stickyMatchesRequest ? new Error(sticky.fallbackReason || 'Sticky fallback active') : null;
-    const nowMs = Date.now();
-    for (let i = 0; i < candidates.length; i++) {
-      const candidateId = candidates[i];
-      if (this.failedEngines?.has(candidateId)) {
-        lastError ??= new Error('Voice unavailable for this call');
-        continue;
-      }
-      const meta = getTtsEngineMeta(candidateId);
-      if (!meta) continue;
+    if ((isFallback || this.callFallbacks) && meta.location === 'local') {
+      if (!await this.localProvider.isAvailable(meta.id)) throw new Error('Local voice unavailable');
       signal?.throwIfAborted?.();
+      // The built-in runtime checks RAM immediately before load, including
+      // warm calls. Avoid a second Ollama probe on every spoken phrase.
+      if (this.localProvider.runtimeManager?.ramGuard !== this.ramGuard) {
+        const ram = await this.ramGuard.check({ ttsEngineId: meta.id, sttModelId, activeSttRamMb });
+        if (!ram?.allowed) throw new Error('Memory budget exceeded');
+      }
+    }
+    signal?.throwIfAborted?.();
+    for await (const chunk of this._synthesizeWithEngine(meta.id, request)) {
+      signal?.throwIfAborted?.();
+      if (isAudioChunk(chunk, meta)) yield chunk;
+    }
+  }
 
+  async *_streamWithFallback({
+    state, callId, requestedMeta, text, voice, style, speed, language,
+    turnId, clauseIndex, charStart, charEnd, isFinal, sttModelId, activeSttRamMb, signal, authorizeRealtime,
+  }) {
+    const selected = state.selected;
+    const sticky = this._callStickyFallback.get(callId);
+    const fallback = sticky?.requestedEngineId === requestedMeta.id ? sticky : null;
+    const first = selected?.engineId ?? fallback?.fallbackEngineId ?? requestedMeta.id;
+    const candidates = new Set([first]);
+    if (!selected) {
+      // A direct Realtime narration request never retries through another API.
+      // Live calls retain the device-only policy until their first audio frame.
+      const fallbacks = this.callFallbacks ?? (requestedMeta.id === 'openai-gpt-realtime-2.1-mini' ? [] : FALLBACK_CHAIN);
+      for (const id of fallbacks) {
+        if (fallback && id === requestedMeta.id) continue;
+        candidates.add(id);
+      }
+    }
+
+    const callLanguage = String(state.language).toLowerCase().startsWith('en') ? 'en' : 'ru';
+    const current = () => this._callSpeech.get(callId) === state;
+    let deadline = performance.now() + this.firstAudioTimeoutMs;
+    let lastError;
+    for (const candidateId of candidates) {
+      signal?.throwIfAborted?.();
+      if (!current()) return;
+      if (state.selected && state.selected.engineId !== candidateId) break;
+      const meta = getTtsEngineMeta(candidateId);
+      if (!meta || this.failedEngines?.has(candidateId)) continue;
+      const remaining = deadline - performance.now();
+      if (this.callFallbacks && meta.location !== 'browser' && remaining <= 0) continue;
       const isFallback = candidateId !== requestedMeta.id;
-      if (this.localOnly && meta.location === 'cloud') {
-        lastError = new Error('Cloud speech disabled');
+      if (meta.location === 'cloud' &&
+          (this.localOnly || (isFallback && (this.callFallbacks || requestedMeta.location !== 'cloud')))) {
+        lastError ??= new Error('Cloud speech disabled');
+        continue;
+      }
+      if ((this._cooldownUntilByEngine.get(candidateId) ?? 0) > Date.now()) {
+        lastError ??= new Error('Speech provider rate-limited');
         continue;
       }
 
-      // Skip rate-limited (HTTP 429) engines while in cooldown unless browser fallback
-      const cooldownUntil = this._cooldownUntilByEngine.get(candidateId) ?? 0;
-      if (cooldownUntil > nowMs && meta.location !== 'browser') {
-        lastError = new Error(`${candidateId} rate-limited (cooldown active)`);
-        continue;
-      }
-
-      // Quick skip unconfigured cloud providers or unavailable local providers on fallback steps
-      if (isFallback && meta.location === 'cloud') {
-        const ok = meta.provider === 'gemini'
-          ? await this.geminiProvider.isAvailable(meta.id)
-          : await this.cloudProvider.isAvailable(meta.id);
-        if (!ok) continue;
-      }
-      if ((isFallback || this.callFallbacks) && meta.location === 'local') {
-        const avail = await this.localProvider.isAvailable(meta.id).catch(() => false);
-        if (!avail) { lastError ??= new Error('Local voice unavailable'); continue; }
-        const ram = await this.ramGuard.check({ ttsEngineId: meta.id, sttModelId, activeSttRamMb }).catch(()=>null);
-        if (!ram?.allowed) { lastError ??= new Error('Memory budget exceeded'); continue; }
-      }
-
-      const resolvedVoice = (stickyMatchesRequest && candidateId === sticky.fallbackEngineId && sticky.fallbackVoice)
-        ? { voice: sticky.fallbackVoice, mappedFrom: sticky.voiceMappedFrom ?? null }
-        : resolveVoiceForEngine(effectiveVoice, candidateId, { language });
-
-      let emittedAny = false;
       try {
-        for await (const chunk of this._synthesizeWithEngine(candidateId, {
-          text: effectiveText,
-          voice: resolvedVoice.voice,
-          language,
-          style: effectiveStyle,
-          speed: effectiveSpeed,
-          sttModelId,
-          activeSttRamMb,
-          signal,
-        })) {
+        let resolved = resolveVoiceForEngine(voice, candidateId, { language: callLanguage });
+        if (selected) {
+          resolved = selected;
+        } else if (fallback?.fallbackEngineId === candidateId) {
+          resolved = { voice: fallback.fallbackVoice, mappedFrom: fallback.voiceMappedFrom };
+        } else if (isFallback && meta.location === 'browser' && !ALL_CATALOG_PRESET_VOICES.has(String(voice).toLowerCase())) {
+          // A provider-private reference ID isn't an OS voice name.
+          resolved = { voice: meta.defaultVoice, mappedFrom: null };
+        }
+        const voiceExplicit = selected?.voiceExplicit ?? Boolean(meta.location === 'browser' &&
+          !isFallback && !state.mappedVoice && !resolved.mappedFrom && resolved.voice !== meta.defaultVoice);
+        const start = providerSignal => this._playableAudio(meta, isFallback, {
+          callId, turnId, authorizeRealtime,
+          text, voice: resolved.voice, language: meta.location === 'browser' ? callLanguage : language,
+          style, speed, sttModelId, activeSttRamMb, signal: providerSignal,
+        });
+        state.lifetime ??= new AbortController();
+        const signals = [state.lifetime.signal];
+        if (signal) signals.push(signal);
+        if (meta.location === 'cloud') {
+          this._cloudRequests ??= new AbortController();
+          signals.push(this._cloudRequests.signal);
+        }
+        const requestSignal = AbortSignal.any(signals);
+        const stream = this.callFallbacks && meta.location !== 'browser'
+          ? liveAudio(start, requestSignal, Math.ceil(remaining)) : start(requestSignal);
+        let emitted = false;
+        for await (const chunk of stream) {
           signal?.throwIfAborted?.();
-          if (this.callFallbacks && chunk.format !== 'webspeech_directive' && !chunk.audioBase64 && !chunk.pcm16Base64) continue;
-          emittedAny = true;
-          const fallbackReason = isFallback
-            ? (this.callFallbacks ? 'voice_unavailable' : String(lastError?.message ?? sticky?.fallbackReason ?? 'Engine unavailable').slice(0, 160))
-            : null;
+          if (!current()) return;
+          const outputVoice = chunk.voice || resolved.voice;
+          if ((chunk.engineId && chunk.engineId !== candidateId) ||
+              (state.selected && (candidateId !== state.selected.engineId || outputVoice !== state.selected.voice))) {
+            throw new Error('Speech provider changed voice during call');
+          }
+          // Commit before yielding. Barge-in, a broken stream or early generator
+          // return must not allow the next clause to use a different speaker.
+          if (!state.selected) {
+            const rateLimited = (this._cooldownUntilByEngine.get(requestedMeta.id) ?? 0) > Date.now();
+            const fallbackReason = !isFallback ? null : fallback?.fallbackReason ??
+              (rateLimited ? 'rate_limited' : 'voice_unavailable');
+            state.selected = {
+              requestedEngineId: requestedMeta.id, engineId: candidateId, voice: outputVoice,
+              mappedFrom: resolved.mappedFrom, voiceExplicit, fallbackReason,
+            };
+            if (isFallback) this._callStickyFallback.set(callId, {
+              requestedEngineId: requestedMeta.id, fallbackEngineId: candidateId, fallbackVoice: outputVoice,
+              fallbackReason, voiceMappedFrom: resolved.mappedFrom, updatedAt: new Date().toISOString(),
+            });
+          }
+          emitted = true;
+          state.lastSpokenTurn = turnId;
           this._lastRuntimeMeta = {
-            configuredEngineId: requestedMeta.id,
-            preferredEngineId: this._preferredEngineId,
-            actualEngineId: candidateId,
-            voice: chunk.voice ?? resolvedVoice.voice,
-            voiceMappedFrom: resolvedVoice.mappedFrom,
-            fallbackFrom: isFallback ? requestedMeta.id : null,
-            fallbackReason,
+            configuredEngineId: requestedMeta.id, preferredEngineId: this._preferredEngineId,
+            actualEngineId: candidateId, voice: outputVoice, voiceMappedFrom: resolved.mappedFrom,
+            fallbackFrom: isFallback ? requestedMeta.id : null, fallbackReason: state.selected.fallbackReason,
             updatedAt: new Date().toISOString(),
           };
           yield {
-            ...chunk,
-            voice: chunk.voice ?? resolvedVoice.voice,
-            ...(resolvedVoice.mappedFrom ? { voiceMappedFrom: resolvedVoice.mappedFrom } : {}),
-            turnId,
-            clauseIndex,
-            charStart,
-            charEnd,
-            text: effectiveText,
-            isFinal,
-            ...(isFallback ? {
-              fallbackFrom: requestedMeta.id,
-              fallbackReason,
+            ...chunk, engineId: candidateId, voice: outputVoice,
+            ...(resolved.mappedFrom ? { voiceMappedFrom: resolved.mappedFrom } : {}),
+            ...(meta.location === 'browser' ? {
+              callLanguage, voiceExplicit, localOnly: Boolean(this.localOnly || isFallback),
             } : {}),
+            turnId, clauseIndex, charStart, charEnd, text, isFinal,
+            ...(isFallback ? { fallbackFrom: requestedMeta.id, fallbackReason: state.selected.fallbackReason } : {}),
           };
         }
-        if (emittedAny) {
-          if (isFallback && callId && (!this.callFallbacks || this.activeEngineId === requestedMeta.id)) {
-            this._callStickyFallback.set(callId, {
-              requestedEngineId: requestedMeta.id, fallbackEngineId: candidateId,
-              fallbackVoice: resolvedVoice.voice, fallbackReason: this._lastRuntimeMeta.fallbackReason,
-              voiceMappedFrom: resolvedVoice.mappedFrom, updatedAt: new Date().toISOString(),
-            });
-          }
-          return;
-        }
-        this.failedEngines?.add(candidateId);
-        // Empty 0-chunk synthesis MUST fall back instead of producing silent audio!
-        lastError = new Error(`${candidateId} returned empty audio stream`);
+        if (emitted) return;
+        throw new Error(`${candidateId} returned empty audio stream`);
       } catch (error) {
-        if (signal?.aborted) throw error;
-        this.failedEngines?.add(candidateId);
-        if (emittedAny) throw error; // Never replay the start of an interrupted clause.
+        signal?.throwIfAborted?.();
+        if (!current()) return;
         if (error?.status === 429 || /429|rate limit/i.test(String(error?.message ?? ''))) {
           this._cooldownUntilByEngine.set(candidateId, Date.now() + 5 * 60_000);
         }
+        if (state.selected) throw error;
+        if (error?.code === 'TTS_TIMEOUT') deadline = 0;
+        this.failedEngines?.add(candidateId);
         lastError = error;
       }
     }
-
-    if (lastError) throw lastError;
-  }
-
-  /**
-   * Flush any trailing buffered Yandex SpeechKit v3 clause text for a finished turn (`M3`),
-   * preserving exact `{ charStart, charEnd, clauseIndex }` and reusing `_streamWithFallback`.
-   */
-  async *finalizeTurn({
-    callId = 'default',
-    turnId = 'turn_0',
-    engineId = null,
-    voice = null,
-    language = 'ru',
-    style = null,
-    speed = null,
-    sttModelId = 'gigaam-dev',
-    activeSttRamMb = null,
-    signal = undefined,
-  } = {}) {
-    const coalescerKey = `${callId || 'default'}:${turnId}`;
-    const entry = this._yandexCoalescers.get(coalescerKey);
-    if (!entry) return;
-    this._yandexCoalescers.delete(coalescerKey);
-    const coalescer = entry.coalescer ?? entry;
-    const trailing = coalescer.push('', { isFinal: true });
-    if (!trailing || !String(trailing).trim()) return;
-    const requestedId = engineId || this.activeEngineId;
-    const requestedMeta = getTtsEngineMeta(requestedId) ?? getTtsEngineMeta('browser-webspeech');
-    const effectiveVoice = voice ?? (requestedId === this.activeEngineId ? this.activeVoice : requestedMeta.defaultVoice);
-    const effectiveStyle = style ?? this.activeStyle;
-    const effectiveSpeed = Number.isFinite(speed) ? speed : this.activeSpeed;
-
-    yield* this._streamWithFallback({
-      callId,
-      requestedMeta,
-      effectiveText: String(trailing).trim(),
-      effectiveVoice,
-      effectiveStyle,
-      effectiveSpeed,
-      language,
-      turnId,
-      clauseIndex: entry.lastClauseIndex ?? 0,
-      charStart: entry.firstCharStart ?? 0,
-      charEnd: entry.lastCharEnd ?? String(trailing).trim().length,
-      isFinal: true,
-      sttModelId,
-      activeSttRamMb,
-      signal,
-    });
+    throw lastError ?? new Error('Voice unavailable for this call');
   }
 
   onCallEnded() {
+    this._clearSpeech();
     this._yandexCoalescers.clear();
     this._callStickyFallback.clear();
+    if (this._cloudRequests) {
+      this._cloudRequests.abort(new Error('Call ended'));
+      this._cloudRequests = null;
+    }
     this.restorePreferredEngine();
-    this.localProvider.scheduleIdleUnload();
+    this.localProvider?.scheduleIdleUnload?.();
   }
 
   async dispose() {
+    this._clearSpeech();
     this._yandexCoalescers.clear();
     this._callStickyFallback.clear();
-    await this.localProvider.dispose();
+    if (this._cloudRequests) {
+      this._cloudRequests.abort(new Error('TTS router disposed'));
+      this._cloudRequests = null;
+    }
+    await this.localProvider?.dispose?.();
   }
 }
 

@@ -23,6 +23,13 @@ telegram:
   # Strongly recommended for group chats: only these sender usernames/IDs may issue commands.
   allowedSenderIds: []
 
+# Optional private Bot API conversation. Use only one poller per BotFather token.
+# See docs/telegram-remote.ru.md before enabling. No bot token goes in this file.
+telegramRemote:
+  enabled: false
+  ownerId: ""
+  routeIds: []
+
 llm:
   routingPolicy: "subscription_first"
   allowCashFallback: false

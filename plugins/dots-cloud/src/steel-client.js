@@ -18,6 +18,7 @@
  */
 
 import { readResponseJsonBounded, readResponseTextBounded } from './http-utils.js'
+import { renderPublicText } from './steel-render.js'
 import {
   assertSafePublicUrl,
   isPrivateOrReservedIp,
@@ -36,6 +37,7 @@ export class SteelBrowserClient {
    *   requestTimeoutMs?: number,
    *   fetchFn?: typeof fetch,
    *   redirectProbeRequest?: (ctx: any) => Promise<{ status: number, location?: string|null }>,
+   *   readPageRequest?: (ctx: any) => Promise<any>,
    *   validateRedirects?: boolean,
    *   dnsLookup?: ((host: string) => Promise<any[]>) | null,
    * }} [opts]
@@ -47,6 +49,7 @@ export class SteelBrowserClient {
     this.requestTimeoutMs = Number(opts.requestTimeoutMs ?? 30_000)
     this.fetchFn = opts.fetchFn || globalThis.fetch
     this.redirectProbeRequest = opts.redirectProbeRequest || null
+    this.readPageRequest = opts.readPageRequest
     this.validateRedirects = opts.validateRedirects !== false
     this.dnsLookup = opts.dnsLookup === null
       ? null
@@ -61,7 +64,7 @@ export class SteelBrowserClient {
     return this.activeSessions.size
   }
 
-  async createSession({ timeoutMs = this.sessionTimeoutMs } = {}) {
+  async createSession({ timeoutMs = this.sessionTimeoutMs, signal } = {}) {
     if (this.activeSessions.size + this._pendingCreates >= this.maxSessions) {
       const err = new Error(`Steel Browser maxSessions (${this.maxSessions}) reached`)
       err.code = 'STEEL_MAX_SESSIONS'
@@ -76,9 +79,10 @@ export class SteelBrowserClient {
     try {
       const res = await this.fetchFn(`${this.baseUrl}/v1/sessions`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ timeout: timeoutMs }),
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       })
       if (!res.ok) {
         const txt = await readResponseTextBounded(res, 4096).catch(() => '')
@@ -130,6 +134,7 @@ export class SteelBrowserClient {
       try {
         await this.fetchFn(`${this.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/release`, {
           method: 'POST',
+          redirect: 'error',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ reason }),
           signal: controller.signal,
@@ -203,6 +208,31 @@ export class SteelBrowserClient {
       }
     } finally {
       await this.releaseSession(session.id, 'scrape_complete')
+    }
+  }
+
+  /** Read with scoped CDP interception. Never fall back to an unrestricted scrape. */
+  async readPublicText(url, { assertUrl, signal }) {
+    assertUrl(url)
+    if (!this.dnsLookup) throw new Error('Public browser requires DNS validation')
+    const done = new AbortController()
+    const timeout = AbortSignal.timeout(Math.max(1, Math.min(this.requestTimeoutMs, this.sessionTimeoutMs, 60_000)))
+    const deadline = AbortSignal.any([done.signal, timeout, ...(signal ? [signal] : [])])
+    const session = await this.createSession({ signal: deadline })
+    try {
+      deadline.throwIfAborted()
+      // OS DNS lookups cannot be cancelled. Stop waiting at the deadline, then
+      // recheck the signal before every connection in the renderer.
+      return await Promise.race([
+        renderPublicText({
+          url, assertUrl, signal: deadline, baseUrl: this.baseUrl, websocketUrl: session.websocketUrl,
+          dnsLookup: this.dnsLookup, request: this.readPageRequest,
+        }),
+        new Promise((_, reject) => deadline.addEventListener('abort', () => reject(deadline.reason), { once: true })),
+      ])
+    } finally {
+      done.abort()
+      if (this.activeSessions.has(session.id)) await this.releaseSession(session.id, 'public_read_complete')
     }
   }
 

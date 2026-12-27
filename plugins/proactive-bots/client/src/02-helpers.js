@@ -41,6 +41,51 @@
       return 'SUB';
     }
 
+    // The effort belongs to one exact pinned route. Never carry it over to
+    // another provider or create levels from the generic model name.
+    function dotsEfforts(route) {
+      const known = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+      return known.filter(id => Array.isArray(route?.efforts) && route.efforts.includes(id));
+    }
+
+    function dotsEffortLabel(id, t) {
+      if (id === 'auto' || !id) return dotsText(t, 'Auto', 'Авто');
+      return ({ off: 'Off', none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium',
+        high: 'High', xhigh: 'Extra High', max: 'Max', ultra: 'Ultra' })[id] || '';
+    }
+
+    function dotsEffortField({ t, pin, routes, busy, onPin }) {
+      if (!pin) return null;
+      const option = routes.find(r => r.provider === pin.provider && r.model === pin.model);
+      if (!option) return null;
+      const choices = dotsEfforts(option);
+      const current = pin.reasoningEffort || 'auto';
+      if (!choices.length && current === 'auto') return null;
+      const stale = current !== 'auto' && !choices.includes(current);
+      const label = dotsText(t, 'Reasoning effort', 'Глубина рассуждения');
+      const note = stale
+        ? dotsText(t, 'The saved level is no longer listed. Choose an available level or Auto.',
+          'Сохранённого уровня уже нет в списке. Выберите доступный или вернитесь к авто.')
+        : current === 'auto'
+        ? dotsText(t, 'Dots adjusts effort to the question, keeping this model.',
+          'Бот подберёт глубину под вопрос. Модель останется прежней.')
+        : dotsText(t, 'A higher level can take longer and use more tokens.',
+          'На высоких уровнях ответ может занять больше времени и токенов.');
+      return h('div', { className: 'dots-effort-field' },
+        h('label', null, h('span', null, label), h('select', {
+          className: 'dots-select', value: current, 'aria-label': label, disabled: busy,
+          onChange: e => {
+            const id = e.target.value;
+            if (busy || id === current || (id !== 'auto' && !choices.includes(id))) return;
+            return onPin({ ...pin, reasoningEffort: id });
+          },
+        },
+          h('option', { value: 'auto' }, dotsEffortLabel('auto', t)),
+          stale && h('option', { value: current, disabled: true }, dotsEffortLabel(current, t) + ' · ' + dotsText(t, 'Unavailable', 'Недоступно')),
+          ...choices.map(id => h('option', { key: id, value: id }, dotsEffortLabel(id, t))))),
+        h('span', { className: 'dots-hint', role: stale ? 'status' : undefined }, note));
+    }
+
     function parseRouteString(routeStr) {
       const raw = String(routeStr ?? '').trim();
       if (!raw) return { provider: '', model: '' };
@@ -71,36 +116,60 @@
       return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
 
-    function formatShortTime(iso) {
-      if (!iso) return '—';
-      const ms = Date.parse(iso);
-      if (!Number.isFinite(ms)) return String(iso);
-      try {
-        const d = new Date(ms);
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      } catch {
-        return String(iso).slice(11, 16);
+    // Chat renders many rows on each stream update. Reuse formatters for
+    // one configured zone at a time, without changing the device time zone.
+    let dotsClockZone;
+    const dotsCalendarByLanguage = new Map();
+    function dotsCalendar(zone, lang = 'en') {
+      if (zone !== dotsClockZone) {
+        dotsClockZone = zone;
+        dotsCalendarByLanguage.clear();
       }
+      if (dotsCalendarByLanguage.has(lang)) return dotsCalendarByLanguage.get(lang);
+      let day;
+      try { day = new Intl.DateTimeFormat(lang, { timeZone: zone || 'UTC' }); }
+      catch { day = new Intl.DateTimeFormat(lang, { timeZone: 'UTC' }); }
+      const timeZone = day.resolvedOptions().timeZone;
+      const date = { day: 'numeric', month: 'short' };
+      const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+      const result = {
+        zone: timeZone, day,
+        shortDay: new Intl.DateTimeFormat(lang, { timeZone, ...date }),
+        clock: new Intl.DateTimeFormat(lang, { timeZone, ...time }),
+        timestamp: new Intl.DateTimeFormat(lang, { timeZone, ...date, ...time }),
+        civil: new Intl.DateTimeFormat('en-GB', { timeZone, ...time, year: 'numeric', month: '2-digit', day: '2-digit' }),
+      };
+      dotsCalendarByLanguage.set(lang, result);
+      return result;
     }
 
-    function formatDateTime(iso) {
+    function dotsCivilMinute(instant, zone) {
+      if (instant == null || instant === '') return '';
+      const ms = typeof instant === 'number' ? instant : Date.parse(instant);
+      if (!Number.isFinite(ms)) return '';
+      const values = {};
+      for (const { type, value } of dotsCalendar(zone).civil.formatToParts(ms)) values[type] = value;
+      return values.year.padStart(4, '0') + '-' + values.month + '-' + values.day + 'T' + values.hour + ':' + values.minute;
+    }
+
+    function formatShortTime(iso, zone) {
       if (!iso) return '—';
       const ms = Date.parse(iso);
       if (!Number.isFinite(ms)) return String(iso);
-      try {
-        const d = new Date(ms);
-        const date = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        return `${date} ${time}`;
-      } catch {
-        return String(iso).slice(0, 16).replace('T', ' ');
-      }
+      return dotsCalendar(zone).clock.format(ms);
+    }
+
+    function formatDateTime(iso, t, zone) {
+      if (!iso) return '—';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return String(iso);
+      return dotsCalendar(zone, detectLocaleLang(t)).timestamp.format(ms);
     }
 
     function detectLocaleLang(t) {
       try {
         const code = t('_lang');
-        return code === 'ru' ? 'ru' : 'en';
+        return /^ru(?:-|$)/i.test(code) ? 'ru' : 'en';
       } catch {
         return 'en';
       }
@@ -114,12 +183,11 @@
       }
     }
 
-    function formatBytes(bytes) {
-      const n = Number(bytes);
-      if (!Number.isFinite(n) || n <= 0) return '0 B';
-      if (n < 1024) return `${Math.round(n)} B`;
-      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    function formatBytes(bytes, t) {
+      const n = Math.max(0, Number(bytes) || 0);
+      const power = n < 1024 ? 0 : (n < 1048576 ? 1 : 2);
+      const formatted = (n / 1024 ** power).toLocaleString(detectLocaleLang(t), { maximumFractionDigits: power ? 1 : 0 });
+      return formatted + ' ' + dotsText(t, ['B', 'KB', 'MB'], ['Б', 'КБ', 'МБ'])[power];
     }
 
     const RHYTHM_DAY_ORDER = Object.freeze([1, 2, 3, 4, 5, 6, 0]); // Mon..Sun (cron 0=Sun..6=Sat)
@@ -196,74 +264,94 @@
     function extractDshVisualBlocks(markdown) {
       const text = String(markdown ?? '');
       if (!text) return [];
-      const re = /```dsh-visual\s*\n([\s\S]*?)```/g;
+      const lines = text.replace(/\r\n?/g, '\n').split('\n');
       const segments = [];
-      let lastIndex = 0;
-      let match;
-      while ((match = re.exec(text)) !== null) {
-        const before = text.slice(lastIndex, match.index).trim();
-        if (before) segments.push({ kind: 'markdown', text: before });
-        const rawJson = String(match[1] ?? '').trim();
+      let start = 0;
+      const addText = end => {
+        const prose = lines.slice(start, end).join('\n').trim();
+        if (prose) segments.push({ kind: 'markdown', text: prose });
+      };
+      // Only a top-level, closed fence can become an interactive visual. A
+      // dsh-visual example inside a larger code sample must remain inert.
+      for (let i = 0; i < lines.length; i++) {
+        const opening = markdownFence(lines[i]);
+        if (!opening) continue;
+        const first = i++;
+        while (i < lines.length && !closesMarkdownFence(lines[i], opening[1])) i++;
+        if (i === lines.length || opening[2].trim() !== 'dsh-visual') continue;
         try {
-          const parsed = JSON.parse(rawJson);
-          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.blocks)) {
-            segments.push({ kind: 'visual', spec: parsed });
-          } else {
-            segments.push({ kind: 'markdown', text: match[0] });
-          }
-        } catch {
-          segments.push({ kind: 'markdown', text: match[0] });
-        }
-        lastIndex = re.lastIndex;
+          const spec = JSON.parse(lines.slice(first + 1, i).join('\n'));
+          if (!Array.isArray(spec?.blocks) || !validVisualData(spec)) continue;
+          addText(first);
+          segments.push({ kind: 'visual', spec });
+          start = i + 1;
+        } catch { /* Leave malformed blocks as code. */ }
       }
-      const tail = text.slice(lastIndex).trim();
-      if (tail) segments.push({ kind: 'markdown', text: tail });
+      addText(lines.length);
       return segments;
     }
 
-    /**
-     * Safe inline markdown renderer (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[label](https://...)`)
-     * returning pure XSS-safe React nodes (never raw HTML, never `javascript:` URLs).
-     */
-    function renderSafeInlineMarkdown(text, keyPrefix = 'in', allowNested = true) {
+    function markdownFence(line) {
+      return /^(```+|~~~+)(.*)$/.exec(line.trim());
+    }
+
+    function closesMarkdownFence(line, fence) {
+      const match = markdownFence(line);
+      return Boolean(match && match[1][0] === fence[0] && match[1].length >= fence.length && !match[2].trim());
+    }
+
+    // Reject malformed React children and pathological visual trees before
+    // rendering. The Markdown fallback preserves the complete original input.
+    function validVisualData(value, level = 0) {
+      if (level > 12) return false;
+      if (!value || typeof value !== 'object') return true;
+      if (Array.isArray(value)) return value.length <= 256 && value.every(item => item != null && validVisualData(item, level + 1));
+      return Object.entries(value).every(([key, item]) => {
+        if (['title', 'text', 'caption', 'label', 'subtitle', 'display', 'domain', 'tone'].includes(key)
+            && item != null && typeof item === 'object') return false;
+        return validVisualData(item, level + 1);
+      });
+    }
+
+    function safeMarkdownLink(raw) {
+      if (!/^(?:https?:\/\/|mailto:)/i.test(raw) || /[\s\u0000-\u001f\u007f<>\\]/.test(raw)) return false;
+      try {
+        const url = new URL(raw);
+        return !url.password && !url.username && (url.protocol === 'mailto:' || Boolean(url.hostname));
+      } catch {
+        return false;
+      }
+    }
+
+    // Render React nodes, never HTML. Remote image syntax is deliberately
+    // passive: no request is sent to a tracking URL when a message opens.
+    function renderSafeInlineMarkdown(text, keyPrefix = 'in', depth = 0) {
       const src = String(text ?? '');
-      if (!src) return null;
+      if (!src || depth > 3 || src.length > 32768) return [src];
+      const re = /\\[\\*_~`\[\]()]|`[^`\n]+`|!?\[[^\]\n]{1,2048}\]\((?:[^()\s]|\([^()\s]*\))+\)|<(?:https?:\/\/|mailto:)[^<>\s]+>|\*\*(?=\S)(?:[^*\n]|\*(?!\*))+?\*\*|~~[^~\n]+~~|(?<![\p{L}\p{N}_])__[^_\n]+__(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])_(?!\s)[^_\n]+?(?<!\s)_(?![\p{L}\p{N}_])|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)/gu;
       const tokens = [];
-      const re = allowNested
-        ? /(\*\*(?:[^*`]|`[^`]+`|\*(?!\*))+\*\*|~~[^~]+~~|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|mailto:)[^)\s]+\)|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*))/g
-        : /(`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|mailto:)[^)\s]+\))/g;
       let last = 0;
-      let idx = 0;
-      let m;
-      while ((m = re.exec(src)) !== null) {
-        if (m.index > last) tokens.push(src.slice(last, m.index));
-        const tok = m[0];
-        const k = `${keyPrefix}-${idx++}`;
-        if (allowNested && tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-          tokens.push(h('strong', { key: k }, renderSafeInlineMarkdown(tok.slice(2, -2), `${k}-b`, false)));
-        } else if (allowNested && tok.startsWith('~~') && tok.endsWith('~~') && tok.length > 4) {
-          tokens.push(h('del', { key: k }, renderSafeInlineMarkdown(tok.slice(2, -2), `${k}-s`, false)));
-        } else if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
-          tokens.push(h('code', { key: k, className: 'dots-inline-code' }, tok.slice(1, -1)));
-        } else if (tok.startsWith('[')) {
-          const lm = /^\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^)\s]+)\)$/.exec(tok);
-          if (lm) {
-            tokens.push(h('a', {
-              key: k,
-              href: lm[2],
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              className: 'dots-md-link',
-            }, lm[1]));
-          } else {
-            tokens.push(tok);
-          }
-        } else if (allowNested && tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
-          tokens.push(h('em', { key: k }, renderSafeInlineMarkdown(tok.slice(1, -1), `${k}-i`, false)));
+      for (const match of src.matchAll(re)) {
+        const tok = match[0];
+        if (match.index > last) tokens.push(src.slice(last, match.index));
+        const key = keyPrefix + '-' + match.index;
+        if (tok.startsWith('\\')) {
+          tokens.push(tok.slice(1));
+        } else if (tok.startsWith('`')) {
+          tokens.push(h('code', { key, className: 'dots-inline-code' }, tok.slice(1, -1)));
+        } else if (tok.startsWith('[') || tok.startsWith('<') || tok.startsWith('!')) {
+          const split = tok.indexOf('](');
+          const href = tok.slice(split < 0 ? 1 : split + 2, -1);
+          const label = split < 0 ? href : tok.slice(1, split);
+          tokens.push(!tok.startsWith('!') && safeMarkdownLink(href)
+            ? h('a', { key, href, target: '_blank', rel: 'noopener noreferrer', className: 'dots-md-link' }, label)
+            : tok);
         } else {
-          tokens.push(tok);
+          const width = tok[0] === tok[1] ? 2 : 1;
+          const tag = tok.startsWith('~~') ? 'del' : (width === 2 ? 'strong' : 'em');
+          tokens.push(h(tag, { key }, renderSafeInlineMarkdown(tok.slice(width, -width), key, depth + 1)));
         }
-        last = re.lastIndex;
+        last = match.index + tok.length;
       }
       if (last < src.length) tokens.push(src.slice(last));
       return tokens;

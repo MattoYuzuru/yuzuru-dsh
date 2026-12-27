@@ -77,7 +77,8 @@ export function buildPrimeManifest({ now = new Date(), integrations = DEFAULT_IN
     createdBy: 'system',
     parentBotId: null,
     modelRouting: {
-      tier: 'T3_ARCHITECT_PLANNER',
+      // New companions adapt to the task. Existing manifests and explicit pins are preserved.
+      tier: 'auto',
       billingPolicy: 'subscription_first',
       maxParallelWorkers: 4,
       allowFactoryHandoff: true,
@@ -119,7 +120,7 @@ export function buildPrimeManifest({ now = new Date(), integrations = DEFAULT_IN
       },
     },
     memoryScope: {
-      lifeGraphReadSlices: ['goal', 'preference', 'project', 'habit', 'commitment', 'person'],
+      lifeGraphReadSlices: ['goal', 'preference', 'project', 'habit', 'commitment', 'person', 'study', 'personal'],
       allowedCompartments: ['PUBLIC', 'INTERNAL', 'PERSONAL_PRIVATE'],
       lifeGraphWritePolicy: 'propose_only',
       crossBotReadGrants: [],
@@ -225,7 +226,24 @@ export async function resolvePrimaryCompanionBot(repository) {
     ?? null;
 }
 
-function buildCompanionToneAndBrevityGuide(brevity, tone) {
+function buildCompanionToneAndBrevityGuide(brevity, tone, russian) {
+  if (russian) {
+    const toneMap = {
+      warm: 'Говори тепло и внимательно, без лести.',
+      direct: 'Переходи сразу к сути, без лишних вступлений.',
+      playful: 'Можно немного шутить. Не жертвуй точностью ради шутки.',
+      calm: 'Говори спокойно и уверенно, без спешки.',
+    };
+    const brevityMap = {
+      concise: 'По умолчанию отвечай в одну–четыре короткие строки. Раскрывай детали по просьбе пользователя.',
+      detailed: 'Отвечай подробно. Поясняй детали и рассказывай, как проверить результат.',
+      balanced: 'На простые вопросы отвечай коротко. Сложные задачи разбирай подробнее.',
+    };
+    return {
+      toneAndVoice: `${toneMap[tone] ?? toneMap.warm} Отвечай на языке пользователя, русском или английском.`,
+      brevityLine: brevityMap[brevity] ?? brevityMap.concise,
+    };
+  }
   const brevityLine = brevity === 'concise'
     ? 'Keep replies crisp and scannable (1–4 short lines by default). Never emit unsolicited walls of text unless explicitly asked for full depth.'
     : brevity === 'detailed'
@@ -258,6 +276,12 @@ export async function createCompanionFromOnboarding(
   }
   const nowDate = now instanceof Date ? now : new Date(now);
   const currentSettings = await repository.getSettings();
+  // Older clients did not supply a UI language and received Russian greetings.
+  const language = /^en(?:[-_]|$)/i.test(String(payload?.language ?? '').trim()) ? 'en' : 'ru';
+  const russian = language === 'ru';
+  const description = russian
+    ? 'Помогаю составить план на день, следить за сроками и не забывать о важном.'
+    : 'I can help plan your day, keep track of deadlines and remind you about important tasks.';
   const brevity = ['concise', 'balanced', 'detailed'].includes(payload?.brevity)
     ? payload.brevity
     : (currentSettings.responseBrevity ?? 'concise');
@@ -297,7 +321,7 @@ export async function createCompanionFromOnboarding(
     status: 'active',
     horizon: 'H0_reactive',
     locality: 'HybridPreferLocal',
-    description: String(payload?.description ?? `${name} — personal Chief Meta-Dot for proactive automation, cognitive memory, multi-model swarms, and daily workflows.`).trim(),
+    description: String(payload?.description ?? description).trim(),
     createdBy: 'user',
     parentBotId: null,
     chatConfig: {
@@ -307,7 +331,8 @@ export async function createCompanionFromOnboarding(
       allowMultiLane: true,
     },
     voiceConfig: {
-      ttsEngineId: String(payload?.ttsEngineId ?? currentSettings.defaultTtsEngineId ?? 'browser-webspeech').trim() || 'browser-webspeech',
+      // Inherit future fleet changes unless the owner chose a voice for this bot.
+      ...(payload?.ttsEngineId ? { ttsEngineId: String(payload.ttsEngineId).trim() } : {}),
       ...(payload?.voice ? { voice: String(payload.voice).trim() } : {}),
       ...(payload?.voiceStyle ? { style: String(payload.voiceStyle).trim() } : {}),
       ...(payload?.sttModelId ? { sttModelId: String(payload.sttModelId).trim() } : {}),
@@ -350,25 +375,44 @@ export async function createCompanionFromOnboarding(
     },
   }, { now: nowDate });
 
-  const { toneAndVoice, brevityLine } = buildCompanionToneAndBrevityGuide(brevity, tone);
+  const { toneAndVoice, brevityLine } = buildCompanionToneAndBrevityGuide(brevity, tone, russian);
+  const identity = russian
+    ? `${manifest.name} — личный помощник в DeepSeek Harness Dots.`
+    : `${manifest.name} is your personal assistant in DeepSeek Harness Dots.`;
+  const coreDirectives = russian ? [
+    brevityLine,
+    'Сначала используй подписку. Запрашивай минимум прав и не беспокой пользователя по пустякам.',
+    'Для расширенных прав L3 и L4 и доступа к учётным данным получи явное согласие пользователя.',
+    'Сохраняй в памяти DendrEM важные предпочтения пользователя, его цели и текущие проекты.',
+  ] : [
+    brevityLine,
+    'Default to subscription_first routing, least-privilege capabilities, and calm anti-spam initiative.',
+    'Route elevated L3/L4 capability grants or credentials through explicit user approval.',
+    'Remember substantive user preferences, goals, and ongoing projects in DendrEM memory.',
+  ];
+  const antiGoals = russian ? [
+    'В кратком режиме не пиши длинные ответы без просьбы пользователя.',
+    'Не расширяй права без ведома пользователя, не раскрывай секреты и не выполняй действия L4 автономно.',
+    'Не обходи SSO, двухфакторную аутентификацию и CAPTCHA.',
+  ] : [
+    'Never emit unsolicited walls of text when brevity is set to concise.',
+    'Never silently escalate privileges, leak raw secrets, or set L4 to autonomous.',
+    'Never bypass SSO, 2FA, or CAPTCHA challenges.',
+  ];
+  const userContract = russian
+    ? 'Соблюдай тихие часы, спрашивай разрешение перед рискованными действиями и сразу останавливайся по команде общей остановки.'
+    : 'Respects quiet hours, asks before risky actions, and obeys the kill switch immediately.';
   const soul = validateBotSoul({
     botId: manifest.id,
     version: 1,
-    identity: `${manifest.name} — personal Chief Meta-Bot & companion for DeepSeek Harness Dots.`,
-    toneAndVoice,
-    coreDirectives: [
-      brevityLine,
-      'Default to subscription_first routing, least-privilege capabilities, and calm anti-spam initiative.',
-      'Route elevated L3/L4 capability grants or credentials through explicit user approval.',
-      'Remember substantive user preferences, goals, and ongoing projects in DendrEM memory.',
-    ],
+    identity, toneAndVoice, coreDirectives, antiGoals, userContract,
     proactivityStyle: 'balanced',
-    antiGoals: [
-      'Never emit unsolicited walls of text when brevity is set to concise.',
-      'Never silently escalate privileges, leak raw secrets, or set L4 to autonomous.',
-      'Never bypass SSO, 2FA, or CAPTCHA challenges.',
-    ],
-    userContract: 'Respects quiet hours, asks before risky actions, and obeys the kill switch immediately.',
+    ...(russian ? { rawMarkdown: [
+      '## Роль', identity, '', '## Стиль общения', toneAndVoice,
+      '', '## Основные правила', ...coreDirectives.map(item => '- ' + item),
+      '', '## Ограничения', ...antiGoals.map(item => '- ' + item),
+      '', '## Договорённости', userContract,
+    ].join('\n') } : {}),
     updatedBy: 'user',
   }, { now: nowDate });
 
@@ -376,18 +420,20 @@ export async function createCompanionFromOnboarding(
   const tz = defaultTimezone || currentSettings.defaultTimezone || 'UTC';
   const rawRhythms = Array.isArray(payload?.rhythms) ? payload.rhythms : [];
   const triggers = [];
+  const prompts = russian ? {
+    study: 'Проверь ближайшие дедлайны, новые материалы в учебной системе и задачи по учёбе.',
+    digest: 'Подведи итоги дня. Коротко расскажи о непрочитанных сообщениях и главных задачах на завтра.',
+    morning: 'Составь короткий план на утро. Включи главные задачи, напоминания и важные новости.',
+  } : {
+    study: `Check pending deadlines, university LMS updates, and tasks for ${manifest.name}.`,
+    digest: "Compile a concise evening summary of today's progress, unread messages, and tomorrow's top priorities.",
+    morning: 'Prepare a concise morning briefing with key priorities, reminders, and important updates.',
+  };
   for (const r of rawRhythms) {
     const cronExpr = String(r?.cron ?? r?.cronExpr ?? '').trim();
     if (!r || !cronExpr) continue;
-    const rhythmName = String(r.name || r.label || r.id || 'Scheduled Rhythm').trim().slice(0, 120);
-    const promptTemplate = String(
-      r.promptTemplate
-      || (r.id === 'study'
-        ? `Check pending deadlines, university LMS updates, and tasks for ${manifest.name}.`
-        : (r.id === 'digest'
-            ? `Compile a concise evening summary of today's progress, unread messages, and tomorrow's top priorities.`
-            : `Prepare a concise morning briefing: key priorities, reminders, and important updates.`)),
-    ).trim();
+    const rhythmName = String(r.name || r.label || r.id || (russian ? 'По расписанию' : 'Scheduled task')).trim().slice(0, 120);
+    const promptTemplate = String(r.promptTemplate || (Object.hasOwn(prompts, r.id) ? prompts[r.id] : prompts.morning)).trim();
     triggers.push(validateTriggerSpec({
       id: createTriggerId(),
       botId: manifest.id,
@@ -398,6 +444,8 @@ export async function createCompanionFromOnboarding(
       cron: {
         expression: cronExpr,
         timezone: String(r.timezone || tz).trim() || tz,
+        // The owner picked a displayed wall-clock time during onboarding.
+        exactTime: true,
       },
       promptTemplate,
     }));
@@ -413,7 +461,7 @@ export async function createCompanionFromOnboarding(
       botMemory.upsert({
         botId: savedManifest.id,
         layer: 'working_core',
-        title: 'User Onboarding Note',
+        title: russian ? 'Заметка при знакомстве' : 'First note',
         content: initialMemoryNote,
         tags: ['onboarding', 'user_explicit'],
         pinned: true,
@@ -429,7 +477,7 @@ export async function createCompanionFromOnboarding(
         id: `mem_onboard_${savedManifest.id}`,
         botId: savedManifest.id,
         layer: 'working_core',
-        title: 'User Onboarding Note',
+        title: russian ? 'Заметка при знакомстве' : 'First note',
         content: initialMemoryNote,
         tags: ['onboarding', 'user_explicit'],
         pinned: true,
@@ -497,15 +545,19 @@ export async function createCompanionFromOnboarding(
     chatFontSize: payload?.chatFontSize ?? payload?.fontSizePreset ?? currentSettings.chatFontSize,
   });
 
-  const welcomeText = tone === 'direct'
-    ? `На связи — я ${savedManifest.name}. Скажи, что автоматизировать или проверить, сделаю коротко и по делу.`
-    : `Привет! Я ${savedManifest.name} — твой главный Dot. Расскажи, с чего начнём сегодня, и я помогу без лишнего шума.`;
+  const welcomeText = russian
+    ? (tone === 'direct'
+        ? `Я ${savedManifest.name}. Что проверить или запланировать?`
+        : `Привет! Я ${savedManifest.name}. Могу помочь с планом на день, проверить сроки или напомнить о важном. С чего начнём?`)
+    : (tone === 'direct'
+        ? `I'm ${savedManifest.name}. What should I check or plan for you?`
+        : `Hi! I'm ${savedManifest.name}. I can help plan your day, check deadlines or set reminders. Where shall we start?`);
   const welcomeMessage = await repository.appendChatMessage({
     botId: savedManifest.id,
     role: 'assistant',
     text: welcomeText,
     createdAt: nowDate.toISOString(),
-    metadata: { kind: 'onboarding_welcome', onboarding: true },
+    metadata: { kind: 'onboarding_welcome', onboarding: true, language },
   });
 
   return {

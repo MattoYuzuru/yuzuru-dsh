@@ -121,6 +121,48 @@ async function instantiateClient() {
   return { code, plugin, mockReact, styleElements };
 }
 
+test('First run waits for a verified assistant list and ignores a stale empty response', async () => {
+  const { plugin } = await instantiateClient();
+  let list = () => Promise.reject(new Error('offline'));
+  const store = new plugin.DotsClientStore({
+    fetchImpl: async path => path.endsWith('/bots') ? list()
+      : path.endsWith('/settings') ? Response.json({ settings: { onboardingCompleted: false } })
+      : Response.json({ ok: true }),
+  });
+  const render = () => flattenTreeText(plugin.DotsStudioPage({ store, t: store.t }));
+  try {
+    assert.ok(render().includes(store.t('onboard.loading')));
+    await store.loadAll();
+    assert.ok(render().includes(store.t('onboard.retry')));
+    assert.ok(!render().includes(store.t('onboard.title')));
+    list = () => Response.json({ ok: true });
+    await store.loadAll();
+    assert.ok(render().includes(store.t('onboard.retry')));
+    list = () => Response.json({ bots: [] });
+    const pending = store.loadAll();
+    assert.ok(render().includes(store.t('onboard.loading')));
+    await pending;
+    assert.ok(render().includes(store.t('onboard.title')));
+    await assert.rejects(() => store.completeOnboarding({ name: 'Birch' }));
+    assert.equal(store.state.settings.onboardingCompleted, false);
+    const stale = store.loadAll();
+    store.applyFrame({ type: 'onboarding.completed', payload: { bot: { id: 'b', name: 'Birch' } } });
+    await stale;
+    assert.equal(store.state.selectedBotId, 'b');
+    assert.equal(store.state.bots.length, 1);
+    assert.equal(store.state.settings.onboardingCompleted, true);
+    list = () => Response.json({ bots: [{ id: 'b' }, { id: 'c' }] });
+    const refresh = store.loadAll();
+    store.setState({ bots: store.state.bots.map(bot => ({ ...bot, description: 'Updated' })) });
+    await refresh;
+    assert.equal(store.state.bots.length, 2, 'a concurrent profile update must not hide another assistant');
+    store.applyFrame({ type: 'baseline', payload: { bots: [] } });
+    list = () => Response.json({}, { status: 503 });
+    await store.loadAll();
+    assert.ok(render().includes(store.t('onboard.title')), 'a valid baseline is enough');
+  } finally { store.dispose(); }
+});
+
 function createMockRemote() {
   let sinks = null;
   let closed = false;
@@ -296,6 +338,26 @@ test('mountDots registers all required DSH slots, conflict-free Cmd+Shift+P shor
 // -----------------------------------------------------------------------------
 // 3. DotsClientStore Fleet + Cloud + Voice Call Stream & REST State Transitions
 // -----------------------------------------------------------------------------
+
+test('a late memory read cannot erase an acknowledged private note and failed writes cannot invent one', async () => {
+  const { plugin } = await instantiateClient();
+  const slow = Promise.withResolvers();
+  const record = { id: 'm1', layer: 'working_core', compartment: 'PERSONAL_PRIVATE', botId: 'oak', content: 'Note' };
+  let reads = 0, writes = 0;
+  const store = new plugin.DotsClientStore({ fetchImpl: (_url, init) => {
+    if (init.method === 'POST') return Response.json(++writes === 1 ? { record } : {});
+    return ++reads === 1 ? slow.promise : Response.json({ records: [record] });
+  } });
+  try {
+    const pending = store.queryMemory({ scope: 'bot_memory', botId: record.botId });
+    await store.addBotMemoryNote(record);
+    slow.resolve(Response.json({ records: [] }));
+    await pending;
+    await assert.rejects(store.addBotMemoryNote(record));
+    assert.equal(reads, 2);
+    assert.deepEqual(store.state.memory.botRecordsByBotId.oak, [record]);
+  } finally { store.dispose(); }
+});
 
 test('DotsClientStore handles fleet REST actions, reaction fallback, cloud sync, and full Voice Call stream lifecycle', async () => {
   const { plugin } = await instantiateClient();
@@ -721,24 +783,24 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
   assert.match(defaultChatText, /Prime/);
   assert.match(defaultChatText, /Какая модель под тобой/);
   assert.match(defaultChatText, /Обсудили модели STT\/TTS/);
-  assert.doesNotMatch(defaultChatText, /Пока нет специалистов/);
+  assert.doesNotMatch(defaultChatText, /Создайте бота с нуля или выберите шаблон/);
 
   // Right panel Fleet folder shows DSH Start-panel style capsules & Kill Switch
   store.state.rightPanelOpen = true;
   store.state.rightPanelMode = 'chats';
   store.state.chatFolder = 'fleet';
   const fleetPanelText = flattenTreeText(plugin.DotsStudioPage({ store, t })).join(' ');
-  assert.match(fleetPanelText, /Стоп-кран/);
-  assert.match(fleetPanelText, /Граф жизни/);
-  assert.match(fleetPanelText, /Облачный мост и синхронизация/);
+  assert.match(fleetPanelText, /Приостановить всех/);
+  assert.match(fleetPanelText, /Общая память/);
+  assert.match(fleetPanelText, /Синхронизация/);
 
   // Right panel Bot Profile mode -> Activity (grouped by day), Memory, and Customize (L4 invariant + Mascot + Self-Repair)
   store.state.rightPanelMode = 'profile';
   store.state.profileTab = 'customize';
   const profileCustomizeText = flattenTreeText(plugin.DotsStudioPage({ store, t })).join(' ');
-  assert.match(profileCustomizeText, /жёсткий инвариант безопасности/);
+  assert.match(profileCustomizeText, /Для критичных действий всегда нужно ваше согласие/);
   assert.match(profileCustomizeText, /Аватар/);
-  assert.match(profileCustomizeText, /Архитектурное самоисправление/);
+  assert.match(profileCustomizeText, /Исправить ошибку в Dots/);
 
   // Procedural Mascot Avatar SVG renders cleanly for multiple styles
   const mascotSvg = plugin.BotMascotAvatar({ bot: { id: 'bot_prime', avatarSeed: 'akira-1', avatarStyle: 'akira_shades' }, size: 48 });
@@ -765,10 +827,10 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
     const text = flattenTreeText(plugin.DotsStudioPage({ store, t })).join(' ');
     assert.ok(text.length > 20, `Global view "${view}" rendered non-empty content`);
     if (view === 'approvals') {
-      assert.match(text, /Вызвано после чтения внешнего недоверенного контента/);
+      assert.match(text, /Бот прочитал данные из непроверенного источника/);
     }
     if (view === 'cloud') {
-      assert.match(text, /Очередь локального моста/);
+      assert.match(text, /Задачи, которые ждут подключения устройства/);
     }
   }
 
@@ -776,11 +838,11 @@ test('UI components, dsh-visual cards, Life Graph layout, and Call Overlay rende
   const settingsText = flattenTreeText(plugin.DotsSettingsPage({ store, t, view: 'full' })).join(' ');
   assert.match(settingsText, /Модели/);
   assert.match(settingsText, /CashGuard/);
-  assert.match(settingsText, /Интеграции и экземпляр/);
-  assert.match(settingsText, /URL облачного моста/);
-  assert.match(settingsText, /Помощник LMS/);
-  assert.match(settingsText, /Область MCP/);
-  assert.match(settingsText, /Собственный каталог моделей/);
+  assert.match(settingsText, /Подключения/);
+  assert.match(settingsText, /Адрес облачного моста/);
+  assert.match(settingsText, /Учебный портал \(LMS\)/);
+  assert.match(settingsText, /Серверы MCP/);
+  assert.match(settingsText, /Свой каталог моделей/);
   assert.match(settingsText, /DSH_DOTS_DATA_DIR/);
   assert.doesNotMatch(settingsText, /\b10\.\d+\.\d+\.\d+:\d{2,5}\b/);
 
@@ -1005,10 +1067,11 @@ test('Regression v3: Full Markdown + GFM Tables, DSH Send Button CSS, Agnostic D
     fetchImpl: async (url, init) => {
       fetched.push({ url, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null });
       if (url.includes('/dictation/status')) {
-        return { ok: true, status: 200, json: async () => ({ ok: true, available: true, provider: 'voice-whisper', modelId: 'gigaam-dev' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, available: true, provider: 'localVoice',
+          providerId: '@local/dsh-voice-whisper', providerLabel: '@local/dsh-voice-whisper', modelId: 'gigaam-dev' }) };
       }
       if (url.includes('/dictation/transcribe')) {
-        return { ok: true, status: 200, json: async () => ({ ok: true, text: 'Надиктовано в чат', provider: 'voice-whisper' }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, text: 'Надиктовано в чат', provider: 'localVoice' }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
     },
@@ -1028,8 +1091,14 @@ test('Regression v3: Full Markdown + GFM Tables, DSH Send Button CSS, Agnostic D
   // 5. Agnostic composer dictation calls /dictation/* and NEVER starts a voice call
   await store.loadDictationStatus();
   assert.equal(store.state.dictation.available, true);
-  const dictRes = await store.transcribeDictation({ audioBase64: 'UklGRg==', language: 'ru' });
+  assert.equal(store.state.dictation.providerId, '@local/dsh-voice-whisper');
+  const body = { audioBase64: 'UklGRg==', language: 'ru', previousText:'Draft',
+    expectedProvider: 'localVoice', expectedProviderId: '@local/dsh-voice-whisper' };
+  const dictRes = await store.transcribeDictation(body);
+  assert.deepEqual(fetched.at(-1).body, body);
   assert.equal(dictRes.text, 'Надиктовано в чат');
+  await store.transcribeDictation({ ...body, expectedProvider:'speechToText', expectedProviderId:'service' });
+  assert.equal(Object.hasOwn(fetched.at(-1).body, 'previousText'), false);
   assert.equal(fetched.some(f => f.url.includes('/call/start')), false);
   store.dispose();
 });
@@ -1122,9 +1191,10 @@ test('browser voice acknowledgment follows end, reports failure and ignores stop
   const env={SpeechSynthesisUtterance:class{constructor(text){this.text=text}},
     speechSynthesis:{speak(u){queue.push(u)},cancel(){},getVoices(){return [{lang:'ru-RU',name:'Milena',localService:true}]}}};
   const p=new plugin.CallPlaybackEngine({env,onVoiceResult:r=>reports.push(r)});
-  const play=()=>p.enqueueChunk({engineId:'browser-webspeech',turnId:'a',voiceEpoch:1,text:'Тест.'});
+  const play=(turnId='a')=>p.enqueueChunk({engineId:'browser-webspeech',turnId,voiceEpoch:1,text:'Тест.'});
   play(); assert.equal(reports.length,0);
   queue[0].onend();assert.equal(reports[0].voice,'Milena');assert.equal(reports[0].ok,true);
   play(); queue[1].onerror();assert.equal(reports[1].ok,false);
-  play(); const late=queue[2].onend;p.stopImmediately?.();p.dispose();late();assert.equal(reports.length,2);
+  play(); assert.equal(queue.length,2,'a late clause cannot resume a failed turn');
+  play('b'); const late=queue[2].onend;p.stopImmediate();p.dispose();late();assert.equal(reports.length,2);
 });

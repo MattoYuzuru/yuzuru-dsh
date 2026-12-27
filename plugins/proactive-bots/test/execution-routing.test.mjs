@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CashGuard } from '../core/execution/cash-guard.js';
+import { ProactiveBotsHttpController } from '../core/transport/http-controller.js';
 import {
   DEFAULT_CONNECTED_MODELS,
   ModelRouter,
@@ -62,7 +63,8 @@ test('fast answer skips CLI and empty Ollama, then a strong tier can use another
   const fast = router.resolveRoute({ ...t0, prompt: 'Hi!' }).selected;
   assert.equal(fast.billingTier, 'flat_subscription');
   assert.equal(isExternalCliProvider(fast.provider), false);
-  assert.equal(fast.reasoningEffort, 'off');
+  // Some fast adapters (e.g. Z.AI GLM 5.3) have no off mode.
+  assert.equal(fast.reasoningEffort, router.findModel(fast.provider, fast.model).efforts.includes('off') ? 'off' : 'low');
   const deep = router.resolveRoute({ ...t2, prompt: 'Debug the root cause', taskDomain: 'coding', requireExactTier: true }).selected;
   assert.ok(router.findModel(deep.provider, deep.model).capabilityTiers.includes(t2.tier));
   assert.equal(deep.reasoningEffort, 'high');
@@ -133,6 +135,87 @@ test('host effort objects use their IDs and preserve manual higher effort', () =
   assert.equal(matchSupportedEffort('max', efforts), 'max');
   assert.equal(matchSupportedEffort('xhigh', efforts), 'high');
   assert.equal(selectDynamicEffort('Audit this', glm, { supportedEfforts: efforts }), 'high');
+});
+
+test('routing GET exposes only per-model effort IDs even when the host only lists model names', async () => {
+  const expected = {
+    'zai/glm-5.3': ['low', 'high', 'max'],
+    'zai/glm-5.3-flash': ['low', 'high', 'max'],
+    'zai/glm-5.3-highspeed': ['low', 'high', 'max'],
+    'qwen-token-plan-individual/qwen3.8-flash': ['off', 'low', 'medium', 'high'],
+    'qwen-token-plan-individual/qwen3.8-max': ['off', 'low', 'medium', 'high'],
+    'deepseek-official/deepseek-flash': ['off', 'low', 'high', 'max'],
+    'antigravity/gemini-helium': ['low', 'medium', 'high', 'xhigh'],
+    'zai/unlisted-variant': [],
+  };
+  const keys = Object.keys(expected);
+  const router = new ModelRouter({ ctx: { llm: {
+    listProviders: () => [...new Set(keys.map(key => key.split('/')[0]))],
+    listModels: p => keys.filter(key => key.startsWith(p + '/')).map(key => ({ id: key.split('/')[1] })),
+  } } });
+  assert.equal(router.findModel('zai', 'glm-5.3-highspeed'), null);
+  assert.equal(router.findModel('antigravity', 'gemini-helium'), null);
+  await router.refreshHostCatalog();
+  const http = new ProactiveBotsHttpController({ modelRouter: router, cashGuard: router.cashGuard });
+  const { routes } = await (await http.handleRouting({ method: 'GET' })).json();
+  assert.deepEqual(Object.fromEntries(routes.map(r => [r.id, r.efforts])), expected);
+  for (const { id, provider, model, efforts } of routes) {
+    for (const reasoningEffort of efforts) {
+      const pinnedRoute = { provider, model, reasoningEffort };
+      const { selected } = router.resolveRoute({ policy: { pinnedRoute }, prompt: 'Deep research' });
+      assert.equal(selected.reasoningEffort, reasoningEffort, id);
+      assert.equal(selected.provider, provider);
+      assert.equal(selected.model, model);
+    }
+  }
+});
+
+test('live effort metadata replaces stale defaults on refresh, including explicit off and empty choices', async () => {
+  const pin = { provider: 'zai', model: 'glm-5.3', reasoningEffort: 'off' };
+  let listed = { reasoningEfforts: ['off', 'low', 'low', 'max'] };
+  const router = new ModelRouter({ ctx: { llm: {
+    listProviders: () => [pin.provider],
+    listModels: () => [{ id: pin.model, ...listed }, { id: 'custom', efforts: [{ id: 'high' }, { id: 'xhigh' }] }],
+  } } });
+  const resolve = effort => router.resolveRoute({
+    policy: { pinnedRoute: effort ? { ...pin, reasoningEffort: effort } : pin }, prompt: 'Audit',
+  }).selected.reasoningEffort;
+  const [glmRoute, custom] = await router.refreshHostCatalog();
+  assert.deepEqual(glmRoute.efforts, ['off', 'low', 'max']);
+  assert.deepEqual(custom.efforts, ['high', 'xhigh']);
+  assert.equal(selectDynamicEffort('Audit', glmRoute), 'low');
+  glmRoute.efforts.length = 0;
+  assert.equal(resolve(), 'off');
+  assert.equal(resolve('auto'), 'low');
+  listed = { reasoning: { efforts: [{ id: 'medium', name: 'Medium' }, { id: 'high' }] } };
+  assert.deepEqual((await router.refreshHostCatalog())[0].efforts, ['medium', 'high']);
+  assert.equal(resolve(), 'medium');
+  assert.equal(resolve('auto'), 'high');
+  assert.equal(pin.reasoningEffort, 'off');
+  listed = { reasoning: { efforts: [] } };
+  assert.deepEqual((await router.refreshHostCatalog())[0].efforts, []);
+  assert.equal(resolve(), undefined);
+  assert.equal(resolve('auto'), undefined);
+});
+
+test('prepareCall updates one listed route only and never modifies a custom catalog', () => {
+  const router = new ModelRouter();
+  const provider = 'zai', model = 'glm-5.3';
+  const options = () => router.listRouteOptions().find(r => r.provider === provider && r.model === model).efforts;
+  const choices = [{ id: 'off' }, { id: 'low' }];
+  router.updateHostEfforts(provider, model, choices);
+  choices[0].id = 'high';
+  for (const absent of [null, undefined, 'none', [{}]]) router.updateHostEfforts(provider, model, absent);
+  assert.deepEqual(options(), ['off', 'low']);
+  assert.deepEqual(router.findModel(provider, 'glm-5.3-flash').efforts, ['low', 'high', 'max']);
+  assert.equal(router.resolveRoute({ policy: { pinnedRoute: { provider, model, reasoningEffort: 'off' } } }).selected.reasoningEffort, 'off');
+  router.updateHostEfforts(provider, 'glm-5.3-highspeed', ['off']);
+  assert.equal(router.findModel(provider, 'glm-5.3-highspeed'), null);
+  router.updateHostEfforts(provider, model, []);
+  assert.deepEqual(options(), []);
+  router.configure({ catalog: [{ provider, id: model, efforts: ['high'] }] });
+  router.updateHostEfforts(provider, model, ['low']);
+  assert.deepEqual(options(), ['high']);
 });
 
 test('CashGuard checks the run cap before reserving, while allowing exact cap and zero-cost routes', () => {

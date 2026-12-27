@@ -43,6 +43,7 @@ export class AtcGovernor {
    */
   constructor(opts) {
     this.store = opts.store
+    this._stopController = new AbortController()
     this.maxL2PerHour = opts.maxL2PerHour ?? 2
     this.maxL1SerendipityPerDay = opts.maxL1SerendipityPerDay ?? 1
     this.baseDismissBackoffMs = opts.baseDismissBackoffMs ?? 15 * 60 * 1000
@@ -52,6 +53,8 @@ export class AtcGovernor {
     this.nowFn = opts.nowFn || (() => Date.now())
   }
 
+  get stopSignal() { return this._stopController.signal }
+
   isStopped() {
     return this.store.getKv('emergency_stop_all', false) === true
   }
@@ -59,6 +62,7 @@ export class AtcGovernor {
   stopAll(reason = 'manual', actor = 'user') {
     const now = this.nowFn()
     this.store.setKv('emergency_stop_all', true, now)
+    this._stopController.abort()
     this.store.appendAuditEvent({
       eventType: 'atc.stopall_activated',
       actor,
@@ -70,6 +74,7 @@ export class AtcGovernor {
   resumeAll(actor = 'user') {
     const now = this.nowFn()
     this.store.setKv('emergency_stop_all', false, now)
+    if (this.stopSignal.aborted) this._stopController = new AbortController()
     this.store.appendAuditEvent({
       eventType: 'atc.stopall_cleared',
       actor,

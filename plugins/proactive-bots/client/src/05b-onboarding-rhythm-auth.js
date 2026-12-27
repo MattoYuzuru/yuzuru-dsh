@@ -11,14 +11,16 @@
       pearl_sand: 'linear-gradient(135deg, rgb(251, 191, 36), rgb(234, 88, 12))',
     });
 
-    function AmbientThemePicker({ value, onChange, t }) {
+    function AmbientThemePicker({ value, onChange, t, roving = false }) {
       const current = AMBIENT_THEMES.includes(value) ? value : 'dsh_native';
-      return h('div', { className: 'dots-theme-grid', role: 'radiogroup', 'aria-label': t('settings.ambientTheme') },
+      return h('div', { className: 'dots-theme-grid', role: 'radiogroup', 'aria-label': t('settings.ambientTheme'),
+        onKeyDown: roving ? e => dotsMoveBetweenButtons(e, 'button', true) : undefined },
         ...AMBIENT_THEMES.map(themeId => h('button', {
           key: themeId,
           type: 'button',
           role: 'radio',
           'aria-checked': current === themeId,
+          tabIndex: roving ? (current === themeId ? 0 : -1) : undefined,
           className: `dots-theme-pill${current === themeId ? ' is-selected' : ''}`,
           onClick: () => onChange?.(themeId),
         },
@@ -40,39 +42,46 @@
       const normalized = normalizeMascotStyle(styleValue);
       const list = allowAuto ? ['auto', ...MASCOT_SPECIES_LIST] : MASCOT_SPECIES_LIST;
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-        h('div', { className: 'dots-species-grid', role: 'radiogroup', 'aria-label': t('onboard.speciesLabel') },
+        h('div', { className: 'dots-species-grid', role: 'group', 'aria-label': t('onboard.speciesLabel') },
           ...list.map((sp) => {
             const selected = normalized === sp;
             return h('button', {
               key: sp,
               type: 'button',
-              role: 'radio',
-              'aria-checked': selected,
+              'aria-pressed': selected,
               className: `dots-species-card${selected ? ' is-selected' : ''}`,
               onClick: () => onStyleChange?.(sp),
             },
-              h(BotMascotAvatar, { seed: seedValue, style: sp === 'auto' ? 'whale' : sp, palette: paletteValue, size: iconSize }),
+              h(BotMascotAvatar, { seed: seedValue, style: sp, palette: paletteValue, size: iconSize }),
               h('span', null, t(`mascot.${sp}`)));
           })),
         h('div', { className: 'dots-card-head' },
-          h('div', { className: 'dots-palette-row' },
+          h('div', { className: 'dots-palette-row', role: 'group', 'aria-label': dotsText(t, 'Avatar color', 'Цвет аватара') },
             ...MASCOT_PALETTES.map(pal => h('button', {
               key: pal.id,
               type: 'button',
               className: `dots-swatch${paletteValue === pal.id ? ' is-selected' : ''}`,
-              title: pal.id,
-              'aria-label': pal.id,
-              style: { background: `linear-gradient(135deg, ${pal.top}, ${pal.deep})` },
+              title: t(`palette.${pal.id}`),
+              'aria-label': t(`palette.${pal.id}`),
+              'aria-pressed': paletteValue === pal.id,
+              style: { display: 'inline-grid', placeItems: 'center', color: pal.ink,
+                background: `linear-gradient(135deg, ${pal.top}, ${pal.mid})` },
+              // Some hosts leave keyboard focus on the last tabbed swatch
+              // after a pointer selection. The tick denotes selection only.
+              onPointerDown: ev => { if (ev.button === 0) ev.currentTarget.focus({ preventScroll: true }); },
               onClick: () => onPaletteChange?.(pal.id),
-            }))),
+            }, paletteValue === pal.id ? h(SmallIcon, { kind: 'check', size: 14 }) : null))),
           onShuffle
             ? h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: onShuffle },
                 h(SmallIcon, { kind: 'refresh', size: 12 }), t('onboard.shuffle'))
             : null));
     }
 
-    function VisualRhythmBuilder({ value = '0 9 * * *', onChange, t }) {
-      const initial = useMemo(() => parseCronToRhythm(value), [value]);
+    function VisualRhythmBuilder({ value = '0 9 * * *', onChange, t, heartbeatMs }) {
+      const initial = useMemo(() => {
+        const parsed = parseCronToRhythm(value);
+        return heartbeatMs ? { ...parsed, preset: 'pulse', everyHours: heartbeatMs / 3_600_000 } : parsed;
+      }, [value, heartbeatMs]);
       const [preset, setPreset] = useState(initial.preset);
       const [days, setDays] = useState(initial.days);
       const [time, setTime] = useState(initial.time);
@@ -80,13 +89,13 @@
       const [rawCron, setRawCron] = useState(value || '0 9 * * *');
 
       useEffect(() => {
-        const parsed = parseCronToRhythm(value);
+        const parsed = initial;
         setPreset(parsed.preset);
         setDays(parsed.days);
         setTime(parsed.time);
         setEveryHours(parsed.everyHours);
         setRawCron(value || '0 9 * * *');
-      }, [value]);
+      }, [initial]);
 
       const dayKeys = { 1: 'mon', 2: 'tue', 3: 'wed', 4: 'thu', 5: 'fri', 6: 'sat', 0: 'sun' };
 
@@ -133,8 +142,11 @@
         ? RHYTHM_DAY_ORDER.map(d => t(`rhythm.${dayKeys[d]}`)).join(', ')
         : RHYTHM_DAY_ORDER.filter(d => days.includes(d)).map(d => t(`rhythm.${dayKeys[d]}`)).join(', ');
 
+      const intervalLabel = hrs => Number.isInteger(hrs)
+        ? hrs === 1 ? t('rhythm.hourly') : tpl(t('rhythm.summaryEvery'), { n: hrs })
+        : dotsText(t, 'Every ', 'Раз в ') + Math.round(hrs * 60) + dotsText(t, ' min', ' мин');
       const summary = preset === 'pulse'
-        ? tpl(t('rhythm.summaryEvery'), { n: everyHours })
+        ? intervalLabel(everyHours)
         : (rawCron && parseCronToRhythm(rawCron).cronExpr !== buildCronFromRhythm({ preset, time, days, everyHours })
             ? tpl(t('rhythm.summaryCustom'), { expr: rawCron })
             : tpl(t('rhythm.summaryDaily'), { time, days: daysLabelText }));
@@ -151,23 +163,26 @@
             key: p.id,
             type: 'button',
             className: `dots-react-pill${preset === p.id ? ' is-selected' : ''}`,
+            'aria-pressed': preset === p.id,
             onClick: () => applyPreset(p.id),
           }, p.label))),
 
         preset === 'pulse'
           ? h('div', { className: 'dots-suggestion-row' },
-              ...[1, 2, 4, 6, 12].map(hrs => h('button', {
+              ...[...new Set([1, 2, 4, 6, 12, everyHours])].sort((a, b) => a - b).map(hrs => h('button', {
                 key: hrs,
                 type: 'button',
                 className: `dots-day-pill${everyHours === hrs ? ' is-active' : ''}`,
+                'aria-pressed': everyHours === hrs,
                 onClick: () => { setEveryHours(hrs); emit('pulse', time, days, hrs); },
-              }, tpl(t('rhythm.everyHours'), { n: hrs }))))
+              }, intervalLabel(hrs))))
           : h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
               h('div', { className: 'dots-day-pills', role: 'group', 'aria-label': t('rhythm.daysLabel') },
                 ...RHYTHM_DAY_ORDER.map(d => h('button', {
                   key: d,
                   type: 'button',
                   className: `dots-day-pill${days.includes(d) ? ' is-active' : ''}`,
+                  'aria-pressed': days.includes(d),
                   onClick: () => toggleDay(d),
                 }, t(`rhythm.${dayKeys[d]}`)))),
               h('input', {
@@ -189,261 +204,69 @@
             h(SmallIcon, { kind: 'clock', size: 12 }),
             summary)),
 
-        h('details', { style: { fontSize: 11.5 } },
-          h('summary', { className: 'dots-hint', style: { cursor: 'pointer' } }, `${t('rhythm.cronPreview')}: ${rawCron}`),
+        (!heartbeatMs || preset !== 'pulse') && h('details', { style: { fontSize: 11.5 } },
+          h('summary', { className: 'dots-hint', style: { cursor: 'pointer' } }, t('rhythm.cronPreview')),
           h('input', {
             type: 'text',
             className: 'dots-input',
             style: { marginTop: 6, fontFamily: 'var(--dots-code-font)', fontSize: 12 },
             value: rawCron,
+            'aria-label': t('rhythm.cronPreview'),
             onChange: e => emit('custom', time, days, everyHours, e.target.value),
           })));
     }
 
     function AuthPromptVisualBlock({ block, store, t, botId }) {
-      const tr = typeof t === 'function' ? t : (k => en[k] ?? k);
-      const domain = String(block.domain || 'example.com').trim();
-      const loginUrl = String(block.loginUrl || (domain.startsWith('http') ? domain : `https://${domain}`)).trim();
-      const label = String(block.label || block.title || domain).trim();
-      const [mode, setMode] = useState(block.defaultMode === 'vault' ? 'vault' : 'hitl');
-      const [username, setUsername] = useState('');
-      const [password, setPassword] = useState('');
-      const [busy, setBusy] = useState(false);
-      const [status, setStatus] = useState('');
-      const [browserOpened, setBrowserOpened] = useState(false);
-
-      const handleSaveVault = async () => {
-        if (!store || !username.trim() || !password) return;
-        setBusy(true);
-        try {
-          const res = await store.saveVaultSiteSecret({ domain, label, loginUrl, username: username.trim(), password, autoLogin: true });
-          setPassword('');
-          if (res?.authenticated === true) {
-            setStatus('connected');
-            if (botId) {
-              void store.triggerBot(botId, { promptOverride: tpl(tr('auth.followUpPrompt'), { domain }) }).catch(() => {});
-            }
-          } else if (res?.captchaRequired) {
-            setStatus('captcha');
-          } else {
-            setStatus('saved');
-          }
-        } catch (err) {
-          store?.showToast?.(tpl(tr('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const handleOpenBrowser = async () => {
-        if (!store) return;
-        setBusy(true);
-        try {
-          await store.launchHitlLogin({ domain, loginUrl });
-          setBrowserOpened(true);
-        } catch (err) {
-          store?.showToast?.(tpl(tr('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const handleSyncContinue = async () => {
-        if (!store) return;
-        setBusy(true);
-        try {
-          const res = await store.syncHitlSession({ domain });
-          if (res?.authenticated === true) {
-            setStatus('connected');
-            if (botId) {
-              void store.triggerBot(botId, { promptOverride: tpl(tr('auth.followUpPrompt'), { domain }) }).catch(() => {});
-            }
-          } else {
-            setStatus('expired');
-          }
-        } catch (err) {
-          store?.showToast?.(tpl(tr('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const badgeTone = status === 'connected' ? 'success' : (status === 'saved' ? 'accent' : (status === 'captcha' || status === 'expired' ? 'warn' : 'accent'));
-      const badgeLabel = status === 'connected'
-        ? tr('auth.statusConnected')
-        : (status === 'saved'
-            ? tr('auth.statusSaved')
-            : (status === 'captcha' || status === 'expired' ? tr('auth.statusExpired') : domain));
-
-      return h('div', { className: 'dots-auth-card' },
-        h('div', { className: 'dots-card-head' },
-          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 } },
-            h(SmallIcon, { kind: 'key', size: 15 }),
-            h('span', null, label)),
-          h(Badge, { tone: badgeTone }, badgeLabel)),
-
-        block.text ? h('div', { className: 'dots-hint' }, renderSafeInlineMarkdown(block.text)) : null,
-
-        h(Segmented, {
-          value: mode,
-          options: [
-            { value: 'hitl', label: tr('auth.modeHitl') },
-            { value: 'vault', label: tr('auth.modeVault') },
-          ],
-          onChange: setMode,
-        }),
-
-        mode === 'vault'
-          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-              h('div', { className: 'dots-vault-badge' },
-                h(SmallIcon, { kind: 'lock', size: 13 }),
-                h('span', null, tr('auth.vaultBadge'))),
-              h('div', { className: 'dots-grid-2' },
-                h('input', {
-                  type: 'text',
-                  className: 'dots-input',
-                  autoComplete: 'off',
-                  placeholder: tr('auth.usernameLabel'),
-                  value: username,
-                  onChange: e => setUsername(e.target.value),
-                }),
-                h('input', {
-                  type: 'password',
-                  className: 'dots-input',
-                  autoComplete: 'new-password',
-                  placeholder: tr('auth.passwordLabel'),
-                  value: password,
-                  onChange: e => setPassword(e.target.value),
-                })),
-              h('div', { className: 'dots-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'dots-btn dots-btn-primary dots-btn-sm',
-                  disabled: busy || !username.trim() || !password || !store,
-                  onClick: () => void handleSaveVault(),
-                }, h(SmallIcon, { kind: 'lock', size: 12 }), tr('auth.saveAndLogin'))))
-          : h('div', { className: 'dots-actions', style: { flexWrap: 'wrap' } },
-              h('button', {
-                type: 'button',
-                className: 'dots-btn dots-btn-primary dots-btn-sm',
-                disabled: busy || !store,
-                onClick: () => void handleOpenBrowser(),
-              }, h(SmallIcon, { kind: 'external', size: 12 }), tr('auth.openBrowser')),
-              h('button', {
-                type: 'button',
-                className: `dots-btn dots-btn-sm${browserOpened ? ' dots-btn-call' : ''}`,
-                disabled: busy || !store,
-                onClick: () => void handleSyncContinue(),
-              }, h(SmallIcon, { kind: 'check', size: 12 }), tr('auth.syncContinue'))));
+      if (typeof SiteAccessCard !== 'function') return h('span', null, block?.domain || t('auth.vaultTitle'));
+      return h(SiteAccessCard, { block, store, t, botId });
     }
 
-    function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false }) {
-      const sites = snap.vaultSites ?? [];
-      const [adding, setAdding] = useState(defaultOpenAdd);
-      const [wipeArmed, setWipeArmed] = useState(false);
-      const [domain, setDomain] = useState('');
-      const [label, setLabel] = useState('');
-      const [username, setUsername] = useState('');
-      const [password, setPassword] = useState('');
-      const [busy, setBusy] = useState(false);
+    function AuthVaultPanel({ store, snap, t, defaultOpenAdd = false, hiddenHeading = false }) {
+      if (typeof SiteAccessPanel !== 'function') return null;
+      return h(SiteAccessPanel, { store, snap, t, defaultOpenAdd, hiddenHeading });
+    }
 
-      useEffect(() => {
-        if (!snap.vaultLoaded) void store.loadVaultSites().catch(() => {});
-      }, [snap.vaultLoaded]);
+    function dotsVoiceLocation(engine) {
+      if (engine?.id === 'browser-webspeech') return 'browser';
+      return engine?.location || engine?.group || (engine?.id?.startsWith('local-') ? 'local' : 'cloud');
+    }
 
-      const saveNewSite = async () => {
-        const cleanDomain = domain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-        if (!cleanDomain || !username.trim() || !password) return;
-        setBusy(true);
-        try {
-          await store.saveVaultSiteSecret({
-            domain: cleanDomain,
-            label: label.trim() || cleanDomain,
-            loginUrl: `https://${cleanDomain}`,
-            username: username.trim(),
-            password,
-            autoLogin: true,
-          });
-          setDomain(''); setLabel(''); setUsername(''); setPassword(''); setAdding(false);
-        } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
-        } finally {
-          setBusy(false);
-        }
-      };
+    // The fallback catalog lists supported models, not their installation state.
+    // A bundled recording can exist even if no live voice is available.
+    function dotsVoiceRestriction(t, engine, localOnly, voice) {
+      if (!engine) return dotsText(t, 'Voice unavailable', 'Голос недоступен');
+      const location = dotsVoiceLocation(engine);
+      if (location === 'browser') return '';
+      if (localOnly && location === 'cloud') return dotsText(t, 'Cloud voices are off', 'Облачные голоса отключены');
+      if (engine.configured === false) return t('panel.ttsNotReady');
+      if (engine.ramCheck?.allowed === false) return dotsText(t, 'Not enough memory', 'Не хватает памяти');
+      if (engine.available === false) return dotsText(t, 'Temporarily unavailable', 'Сейчас недоступен');
+      if (engine.configured !== true && engine.available !== true) return dotsText(t, 'Availability unknown', 'Доступность не подтверждена');
+      if (voice && !(Array.isArray(engine.voices) && engine.voices.includes(voice))) {
+        return dotsText(t, 'Voice unavailable', 'Голос недоступен');
+      }
+      return '';
+    }
 
-      const handleWipe = async () => {
-        if (!wipeArmed) { setWipeArmed(true); return; }
-        setWipeArmed(false);
-        await store.wipeVault().catch(err => store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error'));
-      };
+    function dotsEngineOptions(t, engines, current, localOnly) {
+      const options = engines.map(engine => ({ engine, reason: dotsVoiceRestriction(t, engine, localOnly) }));
+      if (current && current !== 'auto' && !engines.some(e => e.id === current)) {
+        options.push({ engine: { id: current }, reason: dotsVoiceRestriction(t, { id: current }, localOnly) });
+      }
+      return options.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ engine, reason }) =>
+        h('option', { key: engine.id, value: engine.id, disabled: !!reason }, dotsEngineLabel(t, engine, reason)));
+    }
 
-      return h('div', { className: 'dots-profile-block' },
-        h('div', { className: 'dots-card-head' },
-          h('span', { className: 'dots-label', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-            h(SmallIcon, { kind: 'key', size: 12 }), t('auth.vaultTitle')),
-          h('button', {
-            type: 'button',
-            className: 'dots-btn dots-btn-sm',
-            onClick: () => setAdding(v => !v),
-          }, h(SmallIcon, { kind: adding ? 'close' : 'plus', size: 12 }), adding ? t('auth.cancelBtn') : t('auth.addSite'))),
-
-        adding
-          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 4 } },
-              h('div', { className: 'dots-vault-badge' },
-                h(SmallIcon, { kind: 'lock', size: 12 }),
-                h('span', null, t('auth.vaultBadge'))),
-              h('input', { className: 'dots-input', placeholder: 'example.com', value: domain, onChange: e => setDomain(e.target.value) }),
-              h('input', { className: 'dots-input', placeholder: t('auth.labelOptional'), value: label, onChange: e => setLabel(e.target.value) }),
-              h('div', { className: 'dots-grid-2' },
-                h('input', { className: 'dots-input', autoComplete: 'off', placeholder: t('auth.usernameLabel'), value: username, onChange: e => setUsername(e.target.value) }),
-                h('input', { type: 'password', className: 'dots-input', autoComplete: 'new-password', placeholder: t('auth.passwordLabel'), value: password, onChange: e => setPassword(e.target.value) })),
-              h('button', {
-                type: 'button',
-                className: 'dots-btn dots-btn-primary dots-btn-sm',
-                disabled: busy || !domain.trim() || !username.trim() || !password,
-                onClick: () => void saveNewSite(),
-              }, h(SmallIcon, { kind: 'lock', size: 12 }), t('auth.saveAndLogin')))
-          : null,
-
-        sites.length === 0
-          ? h('div', { className: 'dots-hint', style: { padding: '4px 2px' } }, t('auth.vaultEmpty'))
-          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-              ...sites.map((site) => {
-                const isConnected = Boolean(site.sessionActive || site.sessionStatus?.authenticated);
-                const isExpired = Boolean(!isConnected && (site.expired || site.sessionStatus?.error));
-                const statusKey = isConnected ? 'connected' : (site.hasSecret ? 'saved' : (isExpired ? 'expired' : 'none'));
-                const tone = statusKey === 'connected' ? 'success' : (statusKey === 'saved' ? 'accent' : (statusKey === 'expired' ? 'warn' : 'neutral'));
-                return h('div', { key: site.domain, className: 'dots-vault-row' },
-                  h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
-                    h('div', { style: { fontWeight: 600, fontSize: 12 } }, site.label || site.domain),
-                    h('div', { className: 'dots-hint' }, site.domain)),
-                  h('div', { className: 'dots-actions' },
-                    h(Badge, { tone }, t(`auth.status${statusKey.charAt(0).toUpperCase()}${statusKey.slice(1)}`)),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-icon-btn dots-icon-btn-xs',
-                      title: t('auth.syncSession'),
-                      onClick: () => void store.syncHitlSession({ domain: site.domain }).catch(() => {}),
-                    }, h(SmallIcon, { kind: 'refresh', size: 12 })),
-                    h('button', {
-                      type: 'button',
-                      className: 'dots-icon-btn dots-icon-btn-xs is-danger',
-                      title: t('auth.logoutSite'),
-                      onClick: () => void store.logoutVaultSite(site.domain).catch(() => {}),
-                    }, h(SmallIcon, { kind: 'trash', size: 12 }))));
-              })),
-
-        sites.length > 0
-          ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', paddingTop: 2 } },
-              h('button', {
-                type: 'button',
-                className: `dots-btn dots-btn-sm ${wipeArmed ? 'dots-btn-danger-solid' : 'dots-btn-danger'}`,
-                onBlur: () => setWipeArmed(false),
-                onClick: () => void handleWipe(),
-              }, h(SmallIcon, { kind: 'trash', size: 12 }), wipeArmed ? t('auth.wipeConfirm') : t('auth.wipeVault')))
-          : null,
-      );
+    function dotsEngineLabel(t, engine, reason) {
+      const browser = dotsVoiceLocation(engine) === 'browser';
+      const name = engine.id === 'openai-gpt-4o-mini-tts'
+        ? dotsText(t, 'OpenAI gpt-4o-mini-tts · legacy, retires Jan 6, 2027', 'OpenAI gpt-4o-mini-tts · устарел, отключение 6 января 2027')
+        : browser ? t('settings.browserSpeech') : String(engine.label || engine.name || engine.id)
+        .replace('(Local ', '(').replace('Russian CPU', 'RU CPU');
+      if (reason) return `${name} · ${reason}`;
+      if (browser) return name;
+      const location = dotsVoiceLocation(engine) === 'local' ? t('settings.voiceLocal') : t('settings.voiceCloud');
+      return `${name} · ${location}`;
     }
 
     function FirstMeetOnboarding({ store, snap, t }) {
@@ -451,12 +274,21 @@
       const [paletteId, setPaletteId] = useState('sapphire');
       const [seed, setSeed] = useState(() => `dot-${Date.now().toString(36)}`);
       const [name, setName] = useState('');
-      const [brevity, setBrevity] = useState(snap.settings?.defaultBrevity || 'concise');
-      const [tone, setTone] = useState(snap.settings?.defaultTone || 'warm');
-      const [ambientTheme, setAmbientTheme] = useState(snap.settings?.ambientTheme || 'abyssal_whale');
-      const [selectedRhythms, setSelectedRhythms] = useState(['morning']);
+      // Follow changes made in preferences until the owner picks an override here.
+      const [lengthChoice, setBrevity] = useState(null);
+      const [toneChoice, setTone] = useState(null);
+      const [themeChoice, setAmbientTheme] = useState(null);
+      const brevity = lengthChoice || snap.settings?.responseBrevity || snap.settings?.defaultBrevity || 'concise';
+      const tone = toneChoice || snap.settings?.responseTone || snap.settings?.defaultTone || 'warm';
+      const ambientTheme = themeChoice || snap.settings?.uiTheme || snap.settings?.ambientTheme || 'abyssal_whale';
+      const [selectedRhythms, setSelectedRhythms] = useState([]);
+      const [deviceZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const [useDeviceZone, setUseDeviceZone] = useState(false);
       const [firstMemory, setFirstMemory] = useState('');
-      const [busy, setBusy] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [issue, setIssue] = useState('');
+      const alertRef = useRef(null);
+      useEffect(() => { if (issue && !busy) alertRef.current?.focus(); }, [issue, busy]);
 
       const toggleRhythm = (id) => {
         setSelectedRhythms(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
@@ -472,19 +304,33 @@
 
       const handleThemePick = (nextTheme) => {
         setAmbientTheme(nextTheme);
-        store.setPreviewAppearance({ ambientTheme: nextTheme });
+        store.setPreviewAppearance({ uiTheme: nextTheme });
       };
 
+      const checking = issue === 'unconfirmed';
+      const disabled = Boolean(busy) || (!checking && !name.trim());
+      const verifyCreation = async () => {
+        setBusy('loading');
+        setIssue(await store.loadAll() ? 'saveFailed' : 'unconfirmed');
+      };
+      const rhythms = [
+        { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
+        { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
+        { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
+      ];
+      const defaultZone = snap.settings?.defaultTimezone || 'UTC';
+      const zone = useDeviceZone && deviceZone ? deviceZone : defaultZone;
+      // Pin the displayed zone on these new triggers only, even if Dots settings change during creation.
+      const schedule = rhythms.filter(r => selectedRhythms.includes(r.id)).map(r => ({ ...r, timezone: zone }));
       const handleAwaken = async () => {
         const cleanName = name.trim();
-        if (!cleanName || busy) return;
-        setBusy(true);
+        if (disabled) return;
+        setIssue('');
         try {
-          const rhythmDefs = {
-            morning: { id: 'morning', label: t('onboard.rhythmMorning'), cronExpr: '0 9 * * *' },
-            study: { id: 'study', label: t('onboard.rhythmStudy'), cronExpr: '0 18 * * *' },
-            digest: { id: 'digest', label: t('onboard.rhythmDigest'), cronExpr: '0 21 * * *' },
-          };
+          // A lost response can mean the first POST already created the
+          // assistant. Check the list before offering another submission.
+          if (checking) return await verifyCreation();
+          setBusy('creating');
           await store.completeOnboarding({
             name: cleanName,
             avatarStyle: species,
@@ -493,53 +339,72 @@
             brevity,
             tone,
             ambientTheme,
-            rhythms: selectedRhythms.map(id => rhythmDefs[id]).filter(Boolean),
+            rhythms: schedule,
             firstMemory: firstMemory.trim(),
             language: detectLocaleLang(t),
           });
         } catch (err) {
-          store.showToast(tpl(t('toast.error'), { msg: err?.message || String(err) }), 'error');
+          if (err?.status === 400) setIssue('checkInputs');
+          else if (err?.status === 401 || err?.status === 403) setIssue('checkAccess');
+          else await verifyCreation();
         } finally {
-          setBusy(false);
+          setBusy('');
         }
       };
 
       const ctaLabel = busy
-        ? t('onboard.creating')
-        : tpl(t('onboard.awakenBtn'), { name: name.trim() || t('onboard.awakenDefaultName') });
+        ? t('onboard.' + busy)
+        : checking ? t('onboard.checkAgain')
+        : dotsText(t, 'Create and open chat', 'Создать и открыть чат');
 
-      return h('div', { className: 'dots-onboard', 'data-dots-theme': ambientTheme },
+      const summary = (label, value) => h('summary', null,
+        h(SmallIcon, { kind: 'chevron-right', size: 14 }), h('span', null, label), h('span', { className: 'dots-hint' }, value));
+      const brevityOptions = [
+        { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
+        { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
+        { id: 'detailed', title: t('onboard.brevityDetailed'), desc: t('onboard.brevityDetailedDesc') },
+      ];
+      const scheduleSummary = schedule.length ? schedule.map(r => r.label).join(', ') + ' · ' + zone : t('onboard.noSchedule');
+      return h('div', { className: 'dots-onboard', hidden: snap.activeView === 'settings',
+        'data-dots-theme': ambientTheme, lang: detectLocaleLang(t) },
         h('div', { className: 'dots-onboard-inner' },
           // Live Preview Hero
           h('div', { className: 'dots-onboard-hero' },
-            h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 92 }),
+            h(BotMascotAvatar, { seed, style: species, palette: paletteId, size: 72 }),
             h('h1', { className: 'dots-onboard-title' }, t('onboard.title')),
-            h('p', { className: 'dots-onboard-sub' }, t('onboard.subtitle'))),
+            h('p', { className: 'dots-onboard-sub' },
+              dotsText(t, 'I can help plan your day or draft an email.', 'Помогу спланировать день или написать письмо.'),
+              h('br'), t('onboard.subtitle')),
+            h(DotsLanguagePicker, { store, t, radio: true })),
 
-          // Card 1: Identity
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepIdentity')),
+          h('fieldset', { className: 'dots-onboard-card', disabled: Boolean(busy), 'aria-label': t('onboard.title') },
             h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.nameLabel')),
+              h('label', { className: 'dots-label', htmlFor: 'dots-first-name' }, t('onboard.nameLabel')),
               h('input', {
-                type: 'text',
+                id: 'dots-first-name', type: 'text', maxLength: 120, required: true,
                 className: 'dots-input',
                 style: { fontSize: 15, padding: '9px 12px' },
                 placeholder: t('onboard.namePlaceholder'),
+                'aria-label': t('onboard.nameLabel'),
                 value: name,
                 onChange: e => setName(e.target.value),
-                onKeyDown: e => { if (e.key === 'Enter' && name.trim()) void handleAwaken(); },
+                onKeyDown: e => {
+                  if (e.key !== 'Enter' || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229 || e.repeat) return;
+                  e.preventDefault();
+                  void handleAwaken();
+                },
               }),
               h('div', { className: 'dots-suggestion-row', style: { marginTop: 4 } },
                 h('span', { className: 'dots-hint' }, `${t('onboard.inspirationLabel')}:`),
-                ...ONBOARDING_NAME_CHIPS.map(chip => h('button', {
+                ...t('onboard.names').split(', ').map(chip => h('button', {
                   key: chip,
                   type: 'button',
+                  'aria-pressed': name === chip,
                   className: `dots-suggestion-chip${name === chip ? ' is-selected' : ''}`,
                   onClick: () => setName(chip),
                 }, chip)))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.speciesLabel')),
+            h('details', null,
+              summary(t('onboard.stepIdentity'), t(`mascot.${species}`)),
               h(MarineSpeciesPicker, {
                 styleValue: species,
                 paletteValue: paletteId,
@@ -549,73 +414,77 @@
                 onShuffle: shuffleIdentity,
                 t,
                 iconSize: 40,
-              }))),
-
-          // Card 2: Communication Style & Atmosphere
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepStyle')),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
-              h('div', { className: 'dots-choice-grid', role: 'radiogroup' },
-                ...[
-                  { id: 'concise', title: t('onboard.brevityConcise'), desc: t('onboard.brevityConciseDesc') },
-                  { id: 'balanced', title: t('onboard.brevityBalanced'), desc: t('onboard.brevityBalancedDesc') },
-                  { id: 'detailed', title: t('onboard.brevityDetailed'), desc: t('onboard.brevityDetailedDesc') },
-                ].map(opt => h('button', {
-                  key: opt.id,
-                  type: 'button',
-                  role: 'radio',
-                  'aria-checked': brevity === opt.id,
-                  className: `dots-choice-card${brevity === opt.id ? ' is-selected' : ''}`,
-                  onClick: () => setBrevity(opt.id),
-                },
-                  h('strong', { style: { fontSize: 13 } }, opt.title),
-                  h('span', { className: 'dots-hint' }, opt.desc))))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
-              h(Segmented, {
-                value: tone,
-                options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
-                onChange: setTone,
               })),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.themeLabel')),
-              h(AmbientThemePicker, { value: ambientTheme, onChange: handleThemePick, t }))),
 
-          // Card 3: Starter Rhythms & First Memory
-          h('section', { className: 'dots-onboard-card' },
-            h('div', { className: 'dots-onboard-step-title' }, t('onboard.stepRhythms')),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.rhythmsLabel')),
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-                ...[
-                  { id: 'morning', label: t('onboard.rhythmMorning') },
-                  { id: 'study', label: t('onboard.rhythmStudy') },
-                  { id: 'digest', label: t('onboard.rhythmDigest') },
-                ].map(r => h('button', {
-                  key: r.id,
-                  type: 'button',
-                  className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
-                  onClick: () => toggleRhythm(r.id),
-                },
-                  h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
-                  h('span', null, r.label))))),
-            h('div', { className: 'dots-field' },
-              h('span', { className: 'dots-label' }, t('onboard.memoryPromptLabel')),
-              h('textarea', {
-                className: 'dots-textarea',
-                style: { minHeight: 72, fontFamily: 'inherit' },
-                placeholder: t('onboard.memoryPromptPlaceholder'),
-                value: firstMemory,
-                onChange: e => setFirstMemory(e.target.value),
-              }))),
+            h('details', null,
+              summary(t('onboard.stepStyle'), brevityOptions.find(o => o.id === brevity)?.title),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.brevityLabel')),
+                h('div', { className: 'dots-choice-grid', role: 'radiogroup', 'aria-label': t('onboard.brevityLabel'),
+                  onKeyDown: e => dotsMoveBetweenButtons(e, 'button', true) },
+                  ...brevityOptions.map(opt => h('button', {
+                    key: opt.id,
+                    type: 'button',
+                    role: 'radio',
+                    'aria-checked': brevity === opt.id,
+                    tabIndex: brevity === opt.id ? 0 : -1,
+                    className: `dots-choice-card${brevity === opt.id ? ' is-selected' : ''}`,
+                    onClick: () => setBrevity(opt.id),
+                  },
+                    h('strong', { style: { fontSize: 13 } }, opt.title),
+                    h('span', { className: 'dots-hint' }, opt.desc))))),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.toneLabel')),
+                h(Segmented, {
+                  value: tone, label: t('onboard.toneLabel'), radio: true,
+                  options: TONE_MODES.map(tm => ({ value: tm, label: t(`onboard.tone${tm.charAt(0).toUpperCase()}${tm.slice(1)}`) })),
+                  onChange: setTone,
+                })),
+              h('div', { className: 'dots-field' },
+                h('span', { className: 'dots-label' }, t('onboard.themeLabel')),
+                h(AmbientThemePicker, { value: ambientTheme, onChange: handleThemePick, t, roving: true }))),
+
+            h('details', null,
+              summary(t('onboard.stepRhythms'), scheduleSummary + (firstMemory.trim() ? ' · ' + t('onboard.note') : '')),
+              h('div', { className: 'dots-field', role: 'group', 'aria-labelledby': 'dots-first-tasks' },
+                h('span', { className: 'dots-label', id: 'dots-first-tasks', 'aria-live': 'polite' },
+                  t('onboard.rhythmsLabel'), ' · ', zone),
+                h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+                  ...rhythms.map(r => h('button', {
+                    key: r.id,
+                    type: 'button',
+                    className: `dots-rhythm-chip${selectedRhythms.includes(r.id) ? ' is-selected' : ''}`,
+                    'aria-pressed': selectedRhythms.includes(r.id),
+                    onClick: () => toggleRhythm(r.id),
+                  },
+                    h(SmallIcon, { kind: selectedRhythms.includes(r.id) ? 'check' : 'clock', size: 13 }),
+                    h('span', null, r.label)))),
+                schedule.length > 0 && deviceZone && deviceZone !== defaultZone &&
+                  h('label', { className: 'dots-first-zone' },
+                    h('input', { type: 'checkbox', checked: useDeviceZone, onChange: e => setUseDeviceZone(e.target.checked) }),
+                    h('span', null, dotsText(t, 'Use this device’s time zone for these tasks only',
+                      'Взять часовой пояс устройства только для этих задач'), ' · ', deviceZone)),
+                selectedRhythms.includes('study') && h('span', { className: 'dots-hint' }, t('onboard.studyHint'))),
+              h('div', { className: 'dots-field' },
+                h('label', { className: 'dots-label', htmlFor: 'dots-first-note' }, t('onboard.memoryPromptLabel')),
+                h('textarea', {
+                  className: 'dots-textarea', id: 'dots-first-note', 'aria-describedby': 'dots-first-note-help',
+                  style: { minHeight: 72, fontFamily: 'inherit' },
+                  placeholder: t('onboard.memoryPromptPlaceholder'),
+                  'aria-label': t('onboard.memoryPromptLabel'),
+                  value: firstMemory,
+                  onChange: e => setFirstMemory(e.target.value),
+                }),
+                h('span', { id: 'dots-first-note-help', className: 'dots-hint' }, t('onboard.noteHint'))))),
 
           // Primary CTA
+          issue && h('div', { className: 'dots-banner dots-banner-error', role: 'alert',
+            tabIndex: -1, ref: alertRef }, t('onboard.' + issue)),
           h('div', { style: { display: 'flex', justifyContent: 'center', paddingTop: 4 } },
             h('button', {
               type: 'button',
               className: 'dots-btn dots-btn-primary dots-onboard-cta',
-              disabled: busy || !name.trim(),
+              disabled,
               onClick: () => void handleAwaken(),
-            }, h(SmallIcon, { kind: 'sparkles', size: 16 }), ctaLabel))));
+            }, h(SmallIcon, { kind: 'sparkles', size: 16 }), h('span', null, ctaLabel)))));
     }

@@ -12,8 +12,11 @@ A self-hosted, zero-dependency Node.js (24+) companion service for DeepSeek Harn
 - **Bi-temporal sync engine** — monotonic `server_seq` pull, idempotent `batchId`/idempotency keys, deterministic conflict handling, hybrid logical clocks (HLC), permanent forget tombstones, per-field LWW for daily tasks, and 3-way merge + conflict sidecars for `SOUL.md`.
 - **Privacy compartments** — Mac-only/NDA/no-memory compartments are blocked on the Mac client and again on the cloud server; taint (`max`) never decreases across sync or Dreamer consolidation.
 - **RAM-only sealed vault** — encrypted credentials loaded from systemd credentials, a file descriptor, or an encrypted/plaintext vault file; strict Tier C1/C2 allowlist and Tier C3 hard denial (keychains, private keys, bank card PANs, cookies, CLI subscription OAuth); redaction of registered secrets in logs, errors, and outbound LLM payloads.
+- **Telegram Bot API** — [cloud setup in Russian](docs/telegram-remote.ru.md) for private owner-only chats while the laptop is off. Set an explicit model allowlist and numeric owner in `telegramRemote`, then import `telegram_bot_token` into the vault with `--include-telegram-bot`. Disabled by default. Enabling it replaces the built-in Telegram MCP client.
+- **[Russian voice replies](docs/telegram-readback.ru.md)** — opt in with a separate Piper image and a pinned voice. Tap Listen or send `/listen` once within five minutes of a regular private reply. No new model call.
 - **Telegram MCP client** — Streamable-HTTP MCP over JSON/SSE or Reverse-RPC through the Mac bridge; commands `/stopall`, `/resume`, `/approve`, `/reject`, `/snooze`, `/sync`, `/status`, `/dot`.
 - **Optional Mac bridge** — outbound authenticated WebSocket (no inbound Mac port), transport failover (configured primary URL → SSH local forward), fencing epochs, idempotency ring, offline SQLite outbox, loopback-only control API, launchd plists generated at install time.
+- **[Telegram /browse](docs/telegram-browser.ru.md)** opens a public JavaScript page in an isolated Steel context and returns a short DeepSeek summary with its source link. Opt in per bot with exact hostnames. The turn stays out of Dots history and transfers.
 - **Optional Steel browser sidecar** — headless browser scrape with SSRF guard, redirect validation, session cap and auto-reap. Scraped web content is always tagged `T3_EXTERNAL_UNTRUSTED` and taint-propagated.
 
 ## Architecture
@@ -75,7 +78,7 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 
 ### Transport and authentication
 
-- All `/api/*`, `/sync/*` and `/api/bridge/ws` requests require one of:
+- All `/api/*`, `/sync/*`, `/v1/browser/read` and `/api/bridge/ws` requests require one of:
   - `Authorization: Bearer <token>` (constant-time comparison, `dsh_dots_auth_token`);
   - HMAC-SHA256 headers `X-Dots-Timestamp` and `X-Dots-Signature: hmac-sha256=<hex>` (`dsh_dots_hmac_secret`);
   - Ed25519 headers `X-Dots-Timestamp` and `X-Dots-Signature: ed25519=<base64>` (`dsh_dots_bridge_pubkey`).
@@ -90,6 +93,21 @@ Default host publishing is **loopback only** (`127.0.0.1`). Container-internal b
 - Bridge auth lives in `~/.dsh/dots-bridge-auth.json` (or `DSH_DOTS_AUTH_FILE`), written atomically with mode `0600`; loaders refuse group/world-readable auth files and report an error without echoing token values.
 - Malformed vault/credentials JSON errors do not echo file fragments. Registered secrets—including nested OAuth grant tokens such as `payload.refresh_token`/`access_token`—and common token formats are redacted recursively from error messages, stored mission error text, and outbound LLM request messages. The redactor is best-effort pattern matching; never put unrelated secrets in memory/content you send to LLMs.
 - Vault strings live in JavaScript memory and are cleared from maps on shutdown; JavaScript cannot guarantee physical zeroization of immutable strings.
+
+### Delegated public browser reads
+
+Enable Steel as described below. Keep its browser-level CDP WebSocket on the same host as `steel.baseUrl`, on the API port or 9223, using WSS for HTTPS. The built-in Docker endpoint `http://steel-browser:3000` may also return its own RFC 1918 IPv4 address. Dots verifies that address against the current DNS answers for `steel-browser` and rejects a mismatch. Public page access uses the same restrictions in either case. The server requires an enabled cloud bot with locality `CloudAutonomous` or `HybridPreferLocal`. Set `config.capabilities.browser` on that bot using the existing authenticated `POST /api/bots`. Preserve the rest of the bot when updating it. For a **new** bot the body can be as small as
+
+```json
+{"id":"bot_news","enabled":true,"config":{"capabilities":{"browser":{"mode":"cloud_browser","allowedDomains":["news.example"],"maxConcurrentTabs":1}}}}
+```
+
+Send `POST /v1/browser/read` with `Content-Type: application/json` and only `{"botId":"bot_news","url":"https://news.example/latest"}`. Use a real approved public hostname in both places. For HMAC, pass the exact serialized body, method and path to `signHmacRequest` in `src/auth.js`. Keep the credentials in the trusted client. The daemon credentials also authorize administrative routes. Never give them to page scripts or models.
+
+- Mode must be `cloud_browser` or `hybrid`. Missing or empty domain lists deny access. The server rechecks the grant, private compartments and emergency stop before returning the page.
+- Each read uses an ephemeral Steel context. Only exact-host public HTTPS on port 443 is eligible. Up to five same-origin HTTP redirects are checked before rendering. Chromium receives bounded responses from DNS-pinned GETs. No request headers from the caller or browser, cookies or site login state are forwarded. Cross-origin resources, subsequent navigations and writes are blocked. Sites requiring a CDN, authentication or long-running scripts may be incomplete.
+- Public URLs are limited to 2048 characters, without userinfo or fragments. Use at most eight distinct query fields from `q, query, search, page, lang, limit, offset, sort, order, category, id, filter, view`, up to 180 characters each. Keep credentials and private data out of URLs. Automatic detection is best effort.
+- A successful read returns `{ok:true, text, origin, trustTier:"T3_EXTERNAL_UNTRUSTED"}`, with `truncated:true` when text exceeds 16 KiB. Treat the text as untrusted data. A disabled Steel client returns HTTP 503. Unsupported CDP sessions fail closed with no fallback to unrestricted scraping. Run `node --test test/browser-read.test.mjs` to exercise the signed HTTP route and synthetic CDP sidecar on loopback.
 
 ### SSRF, browser sidecar and untrusted content
 

@@ -23,6 +23,9 @@ export const MARINE_MASCOT_STYLES = Object.freeze([
   'narwhal',
   'manta',
   'puffer',
+  'starfish',
+  'crab',
+  'shell',
 ]);
 
 export const LEGACY_AVATAR_STYLE_MAP = Object.freeze({
@@ -222,6 +225,17 @@ export const DEFAULT_DENIED_PATHS = Object.freeze([
   '~/.gnupg',
   '~/Library/Keychains',
   '~/.dsh/credentials',
+  '~/.dsh/.credentials.yaml',
+  '~/.dsh/mcp-router.json',
+  '~/.dsh/proactive-bots',
+  '~/.dsh/dots-bridge-auth.json',
+  '~/.codex',
+  '~/.config/credentials',
+  '~/.local/share/keyrings',
+  '~/Library/Application Support/Google/Chrome',
+  '~/Library/Application Support/Chromium',
+  '~/Library/Application Support/Firefox/Profiles',
+  '~/Library/Safari',
   '~/.config/gh',
 ]);
 
@@ -348,6 +362,7 @@ export const DEFAULT_FLEET_SETTINGS = Object.freeze({
   allowUrgentBreakthrough: false,
   dreamerCron: '15 3 * * *',
   defaultTtsEngineId: 'browser-webspeech',
+  defaultTtsVoice: '',
   defaultFastBrain: '',
   defaultDeepBrain: '',
   autoDeepDefault: true,

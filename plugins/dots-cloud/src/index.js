@@ -41,6 +41,15 @@ async function main() {
     config,
     vault,
     dbPath,
+    telegramRemoteOverrides: {
+      onDelivery(event) {
+        const level = config.telegramRemote?.diagnostics
+        if (level === 'off') return
+        if (level === 'timings' || event.code || ['recovered', 'resumed'].includes(event.outcome)) {
+          console.log(JSON.stringify({ event: 'dsh_dots_cloud.telegram', ...event }))
+        }
+      },
+    },
   })
 
   const addr = await app.listen(bind)

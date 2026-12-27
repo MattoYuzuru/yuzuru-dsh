@@ -817,7 +817,11 @@ test('2. Execution (C2, M10): beat parser, pinned model integrity, ask_first gat
     assert.equal(failedTick.run.status, 'failed');
     assert.notEqual(failedTick.run.metrics?.totalTokensIn, 500, 'Must never fabricate 500 synthetic tokens on failure');
     assert.equal(failedTick.run.metrics?.totalTokensIn ?? 0, 0);
-    assert.ok(failedTick.error.includes('Upstream 503 outage') || failedTick.error.includes('Subagent spawn crashed'));
+    assert.ok(['provider_unavailable', 'response_unavailable'].includes(failedTick.error));
+    assert.equal(failedTick.run.error, failedTick.error);
+    assert.equal(failedTick.chatMessage?.metadata?.error, true);
+    assert.equal(failedTick.chatMessage?.runId, failedTick.run.id);
+    assert.doesNotMatch(JSON.stringify(failedTick), /Upstream 503 outage|Subagent spawn crashed/);
   } finally {
     await runtimeFail.dispose();
   }
@@ -945,9 +949,10 @@ test('3. Memory Isolation (C3, H12-H15): unbound agent blocked, SQL overwrite bl
       triggerKind: 'user_chat',
       directUserRequest: true,
     });
-    assert.ok(capturedPrompts.length >= 2, 'Expected both fast-beat and deep worker LLM calls');
-    assert.ok((capturedPrompts[0].system + capturedPrompts[0].user).includes(wcMarker), 'Fast-beat prompt MUST contain allowed working_core marker (as untrusted user-data block)');
-    assert.ok((capturedPrompts[1].system + capturedPrompts[1].user).includes(wcMarker), 'Isolated worker prompt MUST contain allowed working_core marker (as untrusted user-data block)');
+    assert.equal(capturedPrompts.length, 1, 'Pinned task must not send memory to a second provider just for an ack');
+    assert.equal(capturedPrompts[0].provider, 'antigravity');
+    assert.ok(capturedPrompts[0].user.includes(wcMarker), 'Pinned worker must receive allowed working_core in user data');
+    assert.ok(!capturedPrompts[0].system.includes(wcMarker));
     for (const p of capturedPrompts) {
       assert.equal(p.system.includes(ndaSentinel), false, `CONFIDENTIAL_NDA must NEVER reach external provider ${p.provider}`);
       assert.equal(p.user.includes(ndaSentinel), false, `CONFIDENTIAL_NDA must NEVER reach external provider ${p.provider}`);
@@ -1609,8 +1614,10 @@ test('6. Multi-Lane & Cancellation (H8, H9, H16, M7): killSwitch alone cancels g
   let synthGate = null;
 
   const mockBotRunner = {
-    async invokeIsolatedWorker({ runId, prompt, readOnly, signal }) {
-      if (readOnly && prompt.includes('Synthesize the parallel research findings')) {
+    async invokeIsolatedWorker({ runId, prompt, readOnly, signal, purpose }) {
+      if (purpose === 'synthesis') {
+        assert.equal(readOnly, true);
+        assert.match(prompt, /parallel research findings/i);
         if (synthGate) await synthGate.promise;
         if (signal?.aborted) throw new Error('Synthesis aborted');
         return { summary: 'Final synth', bodyMarkdown: 'Final synth body' };
@@ -1957,36 +1964,51 @@ test('7. Voice (H17, M1-M6): delayed finalizeForTurn post-endCall, barge_in hist
   assert.equal(dictMic.getStopCalls(), 1);
 
   // 7e. M3: Yandex SpeechKit v3 finalizeTurn preserves { charStart, charEnd, clauseIndex }
-  const yandexRouter = new TtsRouter({
-    cloudProvider: {
-      isAvailable: async () => true,
-      async *synthesizeStream() {
-        yield { chunkIndex: 0, engineId: 'yandex-speechkit-v3', format: 'pcm16', pcm16Base64: 'AAAA', sampleRate: 24000 };
+  const yandex = 'yandex-speechkit-v3';
+  const silero = 'local-silero-v5';
+  for (const installed of [false, true]) {
+    // Both providers return a single complete PCM16 sample. Count alone
+    // cannot distinguish SpeechKit from an unintended local fallback.
+    const requests = [];
+    async function* synthesizeStream({ engineId, voice }) {
+      requests.push([engineId, voice]);
+      yield { chunkIndex: 0, engineId, voice, format: 'pcm16', audioBase64: 'AQI=', sampleRate: 24000 };
+    }
+    const yandexRouter = new TtsRouter({
+      env: {},
+      ramGuard: { check: async () => ({ allowed: true }) },
+      geminiProvider: { isAvailable: async () => false },
+      cloudProvider: { isAvailable: async id => id === yandex, synthesizeStream },
+      localProvider: {
+        runtimeManager: { health: async id => ({ ready: installed && id === silero, offlineRussianPack: installed }) },
+        isAvailable: async id => installed && id === silero,
+        synthesizeStream,
       },
-    },
-  });
-  yandexRouter.setEngine('yandex-speechkit-v3');
-  const held = [];
-  for await (const c of yandexRouter.synthesizeClause({
-    callId: 'c_ym3',
-    turnId: 't_ym3',
-    clauseIndex: 2,
-    charStart: 10,
-    charEnd: 35,
-    text: 'Короткий хвост ответа',
-    isFinal: false,
-  })) {
-    held.push(c);
+    });
+    const choose = id => yandexRouter.resolveBestAvailableEngine(id, { language: 'ru' });
+    assert.equal(await choose('auto'), installed ? silero : 'browser-webspeech');
+    assert.equal(await choose(yandex), yandex);
+    yandexRouter.setEngine(yandex, { voice: 'filipp' });
+    const turn = { callId: 'c_ym3', turnId: 't_ym3' };
+    const held = await Array.fromAsync(yandexRouter.synthesizeClause({
+      ...turn,
+      clauseIndex: 2,
+      charStart: 10,
+      charEnd: 35,
+      text: 'Короткий хвост ответа',
+      isFinal: false,
+    }));
+    assert.equal(held.length, 0, 'Short Yandex clause should be buffered in coalescer');
+    assert.deepEqual(requests, []);
+    const flushed = await Array.fromAsync(yandexRouter.finalizeTurn(turn));
+    assert.deepEqual(requests, [[yandex, 'filipp']]);
+    assert.equal(flushed.length, 1);
+    assert.equal(flushed[0].engineId, yandex);
+    assert.equal(flushed[0].voice, 'filipp');
+    assert.equal(flushed[0].clauseIndex, 2);
+    assert.equal(flushed[0].charStart, 10);
+    assert.equal(flushed[0].charEnd, 35);
   }
-  assert.equal(held.length, 0, 'Short Yandex clause should be buffered in coalescer');
-  const flushed = [];
-  for await (const c of yandexRouter.finalizeTurn({ callId: 'c_ym3', turnId: 't_ym3' })) {
-    flushed.push(c);
-  }
-  assert.equal(flushed.length, 1);
-  assert.equal(flushed[0].clauseIndex, 2);
-  assert.equal(flushed[0].charStart, 10);
-  assert.equal(flushed[0].charEnd, 35);
 
   // 7f. M6: Fractions and translation phrases + nonexistent models must NEVER switch models
   assert.equal(parseSwitchIntent('Переведи на английский 1/2 стакана воды').action, 'unknown');
@@ -2319,10 +2341,10 @@ test('9. Scheduling & Approvals (H11, M9, M11): invalid cron/tz, server step-up 
 // 10. UI Polish Contracts (L1, Marine Mascots, settings.section, Zero Top-Clearance)
 // =============================================================================
 
-test('10. UI Polish Contracts (L1): 8 unique marine SVG gradient IDs, dynamic settings.section & sidebar.panellist toggle, preview preserves dirty baseline', () => {
+test('10. UI Polish Contracts (L1): 11 unique marine SVG identities, dynamic settings.section & sidebar.panellist toggle, preview preserves dirty baseline', () => {
   const { plugin, resetHooks, beginRender } = loadClientPluginWithHooks();
 
-  assert.equal(plugin.MASCOT_SPECIES_LIST.length, 8);
+  assert.equal(plugin.MASCOT_SPECIES_LIST.length, 11);
   resetHooks();
   const seenGradIds = new Set();
   for (const species of plugin.MASCOT_SPECIES_LIST) {
@@ -2335,7 +2357,7 @@ test('10. UI Polish Contracts (L1): 8 unique marine SVG gradient IDs, dynamic se
       seenGradIds.add(g.props.id);
     }
   }
-  assert.equal(seenGradIds.size, 16);
+  assert.equal(seenGradIds.size, 22);
 
   const slotsMap = new Map();
   let sidebarDisposedCount = 0;

@@ -70,12 +70,17 @@ test('real in-flight requests update the activity line and sparse durable chat, 
   assert.equal(events.filter(e => e.type === 'bot/activity').length, count);
   assert.equal((await r.repository.listRuns()).length, 0);
   assert.equal(calls, 1);
-  for (const name of ['search', 'read_file', 'run_command', 'apply_patch']) {
+  for (const name of ['search', 'read_file', 'some_private_tool', 'find']) {
     advance(31);
     tool(name);
   }
   await flush();
   assert.equal((await chat()).filter(m => m.metadata?.beat === 'progress').length, 3);
+  // Blocked attempts must not appear as observed tool requests.
+  const beforeDenied = events.filter(e => e.type === 'bot/activity').length;
+  assert.equal(tool('run_command').abort, true);
+  assert.equal(tool('apply_patch').abort, true);
+  assert.equal(events.filter(e => e.type === 'bot/activity').length, beforeDenied);
   end.resolve({ summary: 'ok' });
   await until(() => !r.botRunner.chatProgress.size);
   const after = await send('Статус?', { replyTo: reply(status.chatMessage) });
@@ -153,6 +158,7 @@ test('stale executing rows are not live, cancellation suppresses late tool reque
     workerInvoker: args => { start.resolve(args); return end.promise; },
   });
   await r.repository.saveRun({ id: 'stale', botId, triggerKind: 'user_chat', status: 'executing' });
+  await r.repository.appendChatMessage({ botId, role: 'user', runId: 'stale', text: 'Мой старый запрос' });
   const old = await r.primeHandlers.bot_trigger_now({ botId, promptOverride: 'Статус?' });
   assert.match(old.chatMessage.text, /Не могу подтвердить/);
   const request = await send('Проверь отчёт', { async: true });
@@ -214,4 +220,20 @@ test('scoped DSH guard reports only the matching child, once, and never exposes 
   end.resolve({ status: 'completed', text: 'done' });
   await until(() => !r.botRunner.chatProgress.size);
   assert.equal(guard, null);
+});
+
+test('status distinguishes separate findings from an actual synthesis without new model work', async t => {
+  let calls = 0;
+  const { r, bot, send, chat } = await setup(t, {
+    workerInvoker: () => ++calls === 3 ? { ok:false } : { summary:'test' },
+  });
+  const task = await r.laneManager.launchGroup({
+    bot, originalPrompt:'Изучи варианты', parentRunId:'no-summary', lanes:['A','B'],
+  });
+  await task.donePromise;
+  const msg = (await chat()).find(row => row.metadata?.unmerged);
+  assert.match(msg.text, /отдельности/);
+  const check = () => send('Статус?', { async:true, replyTo:reply(task.ackMessage) });
+  assert.match((await check()).chatMessage.text, /отдельные ответы.*Свести их не удалось.*2\/2/);
+  assert.equal(calls, 3);
 });

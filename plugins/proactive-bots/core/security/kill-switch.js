@@ -2,12 +2,12 @@
  * `<100ms` Global & Per-Bot Kill Switch (`KillSwitch`).
  *
  * On `triggerGlobal()`:
- *  1. Synchronously sets in-memory `globalPaused = true` (instant zero-latency gate).
+ *  1. Synchronously sets in-memory `globalPaused = true` and queues its settings write.
  *  2. Synchronously aborts EVERY registered `AbortController` across all active runs/swarms.
  *  3. Invokes EVERY actuator release hook (closes bot-owned Chrome tabs, disconnects Cloud CDP,
  *     releases macOS Computer Use Input Mutex + hides HUD).
  *  4. Pauses pending approval requests fail-closed (never auto-approving).
- *  5. Persists `globalPaused: true` to settings and appends `kill.global` to `AuditLedger`.
+ *  5. Awaits persistence and appends `kill.global` to `AuditLedger`.
  */
 
 import { KillSwitchError } from '../shared/errors.js';
@@ -119,11 +119,19 @@ export class KillSwitch {
     return { ok: true, abortedRuns: aborted };
   }
 
+  async _persistGlobal(globalPaused) {
+    // Both repositories enqueue synchronously. A failed storage call must
+    // never interrupt the synchronous controller and actuator fan-out.
+    try { await this.repository?.saveSettings({ globalPaused }); } catch {}
+  }
+
   async triggerGlobal({ reason = 'User activated global kill switch', actor = 'user' } = {}) {
     const startNs = process.hrtime.bigint();
 
-    // 1. Synchronous immediate state flip
+    // 1. Queue in command order, before a release hook or await can let
+    // resumeGlobal() overtake this pause.
     this.globalPaused = true;
+    const persisted = this._persistGlobal(true);
 
     // 2. Abort all active controllers synchronously
     const abortedRuns = [];
@@ -158,10 +166,8 @@ export class KillSwitch {
       ? await this.policyGate.pausePendingApprovals({ reason }).catch(() => 0)
       : 0;
 
-    // 5. Persist globalPaused & write tamper-evident AuditEvent
-    if (this.repository) {
-      await this.repository.saveSettings({ globalPaused: true }).catch(() => {});
-    }
+    // 5. Await the original write and append the audit event
+    await persisted;
     if (this.auditLedger) {
       await this.auditLedger.append({
         actor: 'kill_switch',
@@ -255,9 +261,7 @@ export class KillSwitch {
 
   async resumeGlobal({ actor = 'user' } = {}) {
     this.globalPaused = false;
-    if (this.repository) {
-      await this.repository.saveSettings({ globalPaused: false }).catch(() => {});
-    }
+    await this._persistGlobal(false);
     if (this.auditLedger) {
       await this.auditLedger.append({
         actor: 'user',

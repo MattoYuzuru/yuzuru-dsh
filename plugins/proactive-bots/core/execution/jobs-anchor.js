@@ -9,6 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_GOVERNANCE } from '../domain/defaults.js';
 import { getOptionalService } from '../shared/cordis-utils.js';
 import { ValidationError } from '../shared/errors.js';
 
@@ -38,6 +39,7 @@ export class RunParentAnchor {
           try {
             let innerOff = null;
             const fork = agentCtx.inject(['jobs'], (scopedCtx) => {
+              if (this.disposed) return;
               const j = typeof scopedCtx.get === 'function' ? scopedCtx.get('jobs') : scopedCtx.jobs;
               if (j && typeof j.attachController === 'function') {
                 innerOff = j.attachController(controllerName);
@@ -66,6 +68,7 @@ export class RunParentAnchor {
         agentOptions: this.defaultSelection ?? {},
         meta: { cwd: this.cwd, origin: 'side' },
         setup: (agentCtx) => {
+          if (this.disposed) return;
           const off = attachScopedJobs(agentCtx);
           if (off) this._controllerDispose = off;
         },
@@ -107,7 +110,7 @@ export class ProactiveJobsAnchor {
     this.closed = false;
   }
 
-  async admit(runId, { botId, label, runFn, signal: externalSignal = null, cwd = process.cwd() }) {
+  async admit(runId, { botId, label, runFn, maxWallClockMs, signal: externalSignal = null, cwd = process.cwd() }) {
     if (this.closed) throw new ValidationError('ProactiveJobsAnchor is shutting down');
     if (this.active.has(runId)) throw new ValidationError(`Proactive run "${runId}" is already active`);
 
@@ -127,6 +130,10 @@ export class ProactiveJobsAnchor {
     const cancelled = Promise.withResolvers();
     const onCancel = () => cancelled.reject(controller.signal.reason);
     if (!controller.signal.aborted) controller.signal.addEventListener('abort', onCancel, { once: true });
+    // Admission and shutdown share the worker's wall clock budget. A stalled
+    // parent or job controller must not occupy the only available worker slot.
+    const budget = Math.min(3_600_000, Math.max(1, Number(maxWallClockMs) || DEFAULT_GOVERNANCE.budgets.maxWallClockMs));
+    const deadline = setTimeout(() => controller.abort(new Error(`max_wall_clock_ms_exceeded:${budget}`)), budget);
     const drained = Promise.withResolvers();
     this.active.set(runId, { botId, cancel, controller, drained: drained.promise });
 
@@ -134,15 +141,30 @@ export class ProactiveJobsAnchor {
     let jobId = null;
     let owner = null;
 
+    const release = async action => {
+      let timeout;
+      try {
+        await Promise.race([
+          action(),
+          controller.signal.aborted ? Promise.resolve() : cancelled.promise,
+          new Promise(resolve => { timeout = setTimeout(resolve, 1000); }),
+        ]);
+      } catch {
+        // The host may already have torn down this job or detached its owner.
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
     const cleanup = async () => {
       try {
+        if (!controller.signal.aborted && this.registry && jobId && owner?.id) {
+          await release(() => this.registry.wait?.(jobId, 1000, owner.id));
+        }
+        await release(() => anchor.dispose());
+      } finally {
+        clearTimeout(deadline);
         controller.signal.removeEventListener('abort', onCancel);
         if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
-        if (this.registry && jobId && owner?.id) {
-          try { await this.registry.wait?.(jobId, 1000, owner.id); } catch {}
-        }
-        await anchor.dispose();
-      } finally {
         this.active.delete(runId);
         drained.resolve();
       }

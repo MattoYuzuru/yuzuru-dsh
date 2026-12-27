@@ -17,6 +17,32 @@
       return fallback;
     }
 
+    // Broadcasts can close an input, but only a successful response to this
+    // tab's latest explicit request can open it. Never replay a stale pause.
+    function remoteCaptureStops(call, payload) {
+      const stops = {};
+      for (const [action, flag, value] of [
+        ['mute', 'muted', payload.muted], ['hold', 'onHold', payload.held ?? payload.onHold],
+      ]) {
+        const key = action + 'Control';
+        const seq = payload[action + 'Seq'] ?? 0;
+        if (typeof value !== 'boolean' || !Number.isSafeInteger(seq) || seq <= (call[key]?.seq ?? -1)) continue;
+        if (!value) {
+          // A newer release from another surface only advances our sequence.
+          // Keep the owner's stop and allow one explicit retry to reconcile it.
+          if (seq > 0) {
+            stops[key] = { seq, target:call[flag], phase:call[flag] ? 'failed' : 'confirmed' };
+            if (call[flag]) stops.pttActive = false;
+          }
+          continue;
+        }
+        stops[flag] = true;
+        stops[key] = { seq, target:true, phase:'confirmed' };
+        stops.pttActive = false;
+      }
+      return stops;
+    }
+
     function formatBrainId(brain, fallback) {
       if (!brain) return fallback;
       if (typeof brain === 'string') return brain;
@@ -142,28 +168,132 @@
       return prepend ? [item, ...list] : [...list, item];
     }
 
-    function withAttachmentBotId(rawUrl, botId) {
-      const url = String(rawUrl ?? '').trim();
-      const bid = String(botId ?? '').trim();
-      if (!url) return null;
-      if (!bid || /^data:/i.test(url) || /[?&]botId=/.test(url)) return url;
-      if (url.startsWith('/api/proactive-bots/attachments')) {
-        return `${url}${url.includes('?') ? '&' : '?'}botId=${encodeURIComponent(bid)}`;
+    // A follow frame can arrive before an earlier list/read response. Keep
+    // new and advanced assignments, but honor removals on a fresh snapshot.
+    function dotsMergeMissions(previous, incoming, botId = null, atRequest = previous) {
+      const byId = new Map(previous.map(m => [m.id, m]));
+      const seen = new Set();
+      const result = incoming.filter(m => !botId || m.botId === botId).map(m => {
+        seen.add(m.id);
+        const live = byId.get(m.id);
+        return live?.assignment && live.revision > m.revision ? live : m;
+      });
+      const initial = new Set(atRequest);
+      for (const m of previous) {
+        if ((botId && botId !== m.botId) || (m.assignment && !seen.has(m.id) && !initial.has(m))) result.push(m);
       }
-      return url;
+      return result;
+    }
+
+    // A slow initial read or POST must not roll back a newer follow frame.
+    function dotsMergeSettings(previous, incoming) {
+      if (!incoming || incoming.revision < previous?.revision) return previous;
+      return { ...previous, ...incoming };
+    }
+
+    // The settings endpoint replaces integrations as a unit. Reapply just the
+    // fields edited here, including when another window changed a sibling.
+    function dotsSettingsPatch(draft, base, current, originals, t) {
+      const patch = { ...draft };
+      const check = (key, before, now, value) => {
+        const original = originals?.has(key) ? originals.get(key) : before;
+        if (JSON.stringify(now) !== JSON.stringify(original) && JSON.stringify(now) !== JSON.stringify(value)) {
+          throw Object.assign(new Error(t('settings.conflict')), { status: 409 });
+        }
+      };
+      for (const [key, value] of Object.entries(draft)) {
+        if (key !== 'integrations') {
+          check(key, base[key], current[key], value);
+          continue;
+        }
+        patch.integrations = structuredClone(current.integrations ?? {});
+        for (const [section, entries] of Object.entries(value)) {
+          for (const [field, next] of Object.entries(entries)) {
+            const path = section + '.' + field;
+            const before = base.integrations?.[section]?.[field];
+            if (originals ? !originals.has(path) : JSON.stringify(next) === JSON.stringify(before)) continue;
+            check(path, before, current.integrations?.[section]?.[field], next);
+            (patch.integrations[section] ??= {})[field] = next;
+          }
+        }
+      }
+      return patch;
+    }
+
+    // In-memory only. Dots can unmount the entire chat on a visit to Today.
+    // Key by message, and compare the exact card including labels, prices and availability.
+    class DotsSurfaceDrafts {
+      constructor() {
+        this.items = new Map();
+        this.timer = null;
+      }
+
+      read(botId, messageId, shape) {
+        const item = this.items.get(JSON.stringify([botId, messageId]));
+        if (item?.shape === shape && item.until > Date.now()) return item;
+        return null;
+      }
+
+      save(botId, messageId, shape, state) {
+        const key = JSON.stringify([botId, messageId]);
+        const item = { ...state, botId, shape, until: Date.now() + 20 * 60 * 1000 };
+        this.items.delete(key);
+        this.items.set(key, item);
+        while (this.items.size > 20) this.items.delete(this.items.keys().next().value);
+        // Keep only a single timer across the whole panel.
+        if (this.timer == null) this.prune();
+        if (state.pending) {
+          state.pending.then(result => {
+            if (this.items.get(key) !== item) return;
+            if (result.sent || [403, 404, 409].includes(result.status)) {
+              this.clear(botId, messageId);
+            } else {
+              this.save(botId, messageId, shape, { draft: item.draft, phase: 'failed', status: result.status });
+            }
+          });
+        }
+      }
+
+      clear(botId, messageId) {
+        if (messageId != null) this.items.delete(JSON.stringify([botId, messageId]));
+        else for (const [key, item] of this.items) {
+          if (botId == null || item.botId === botId) this.items.delete(key);
+        }
+        if (!this.items.size && this.timer != null) {
+          clearTimeout(this.timer);
+          this.timer = null;
+        }
+      }
+
+      prune() {
+        const now = Date.now();
+        let next = Infinity;
+        for (const [key, item] of this.items) {
+          if (item.until <= now) this.items.delete(key);
+          else next = Math.min(next, item.until);
+        }
+        this.timer = next === Infinity ? null : setTimeout(() => this.prune(), next - now);
+        this.timer?.unref?.();
+      }
     }
 
     class DotsClientStore {
       constructor({ fetchImpl, t } = {}) {
         this.fetchImpl = fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-        this.t = typeof t === 'function' ? t : (k => en[k] ?? k);
+        this.hostTranslator = typeof t === 'function' ? t : DOTS_TRANSLATORS.en;
+        this.t = key => resolveDotsTranslator(this, this.hostTranslator)(key);
         this.listeners = new Set();
         this.ttsChunkListeners = new Set();
         this.deepCardListeners = new Set();
+        this.callLevelListeners = new Set();
+        this._callLevels = { micLevel: 0, botLevel: 0 };
+        this._lastCallControlError = null;
         this.stopEvents = null;
         this.toastTimer = null;
         this._dictationRetryTimers = [];
-        this.pendingAttachments = [];
+        this._attachmentQueues = new Map();
+        this._memoryReads = new Map();
+        this.surfaceDrafts = new DotsSurfaceDrafts();
         this._activeRunsByBot = new Map();
         this._completedRunIds = new Set();
         this._completedLaneGroupIds = new Set();
@@ -177,6 +307,7 @@
         this.generation = 0;
 
         this.state = {
+          interfaceLanguage: normalizeDotsLanguage(readStoredPref(DOTS_LANGUAGE_PREF, 'auto')),
           loading: true,
           loaded: false,
           streamConnected: false,
@@ -191,17 +322,18 @@
           vaultSites: [],
           vaultLoaded: false,
           activeLanesByBot: {},
-          pendingAttachments: [],
+          uploadsByBot: {},
           previewAppearance: null,
           memory: {
             lifeGraphHits: [],
             botRecordsByBotId: {},
+            remindersByBotId: {},
             snapshots: [],
             postcards: [],
           },
           audit: {
             events: [],
-            chainVerification: { valid: true, count: 0 },
+            chainVerification: { valid: null, count: 0 },
             runExplanation: null,
           },
           routing: {
@@ -254,7 +386,9 @@
             integrations: {},
             revision: 0,
           },
-          activeView: 'bot', // 'bot' | 'inbox' | 'approvals' | 'life_graph' | 'cloud' | 'audit'
+          activeView: 'bot',
+          dotsSettingsSection: null,
+          dotsTodayFocus: null,
           selectedBotId: readStoredPref('dsh.dots.lastBotId', null) || null,
           botTab: 'chat', // legacy alias
           rightPanelOpen: readStoredPref('dsh.dots.rightPanelOpen', true) !== false,
@@ -279,12 +413,30 @@
             available: false,
             hostAvailable: false,
             provider: 'none',
+            providerId: null,
             providerLabel: null,
             modelId: null,
             language: 'auto',
             browserFallback: typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
           },
           call: createInitialCallState(),
+          dive: {
+            supported: null,
+            capabilities: null,
+            session: null,
+            overlayOpen: false,
+            overlay: {
+              capsuleMode: 'normal',
+              position: null,
+              expandedActions: false,
+              clickThrough: false,
+              activeLayer: 'above_content',
+              paletteColor: '#2563eb',
+              strokeCount: 0,
+              primitives: [],
+            },
+            autonomous: null,
+          },
           toast: null,
         };
       }
@@ -302,6 +454,11 @@
       onDeepCard(fn) {
         this.deepCardListeners.add(fn);
         return () => this.deepCardListeners.delete(fn);
+      }
+
+      onCallLevels(fn) {
+        this.callLevelListeners.add(fn);
+        return () => this.callLevelListeners.delete(fn);
       }
 
       getSnapshot = () => this.state;
@@ -335,12 +492,20 @@
         const method = options.method ?? 'GET';
         const res = await this.fetchImpl(path, {
           method,
+          ...(options.signal ? { signal: options.signal } : {}),
           headers: options.body !== undefined ? { 'content-type': 'application/json' } : undefined,
           body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || data?.ok === false) {
-          const msg = data?.error?.message || data?.error || `HTTP ${res.status}`;
+          const routeFailure = path === API.ROUTING && data?.ok === false && !data.error
+            ? data.action === 'blocked_preflight'
+              ? dotsText(this.t, 'The conversation exceeds this model’s cost limit. Try a different model.',
+                'Для этой модели переписка превысит лимит стоимости. Выберите другую модель.')
+              : dotsText(this.t, 'Could not change the model. Check access and spending limits.',
+                'Не удалось сменить модель. Проверьте доступ и лимиты расходов.')
+            : '';
+          const msg = routeFailure || data?.error?.message || data?.error || `HTTP ${res.status}`;
           const err = new Error(String(msg));
           err.status = res.status;
           err.code = data?.error?.code;
@@ -370,13 +535,17 @@
       }
 
       dispose() {
+        if (this.state.call.active) void this.endCall();
         this.disposed = true;
+        this._memoryReads.clear();
+        this.surfaceDrafts.clear();
         clearTimeout(this.toastTimer);
         for (const tid of this._dictationRetryTimers ?? []) clearTimeout(tid);
         this._dictationRetryTimers = [];
         this.listeners.clear();
         this.ttsChunkListeners.clear();
         this.deepCardListeners.clear();
+        this.callLevelListeners.clear();
         try { this.stopEvents?.(); } catch {}
         this.stopEvents = null;
       }
@@ -525,6 +694,8 @@
           phase: chosenAct.phase || 'typing',
           ...(chosenAct.label ? { label: chosenAct.label } : {}),
           ...(chosenAct.route ? { route: chosenAct.route } : {}),
+          ...(chosenAct.effort ? { effort: chosenAct.effort } : {}),
+          ...(chosenAct.stage ? { stage: chosenAct.stage, toolCount: chosenAct.toolCount || 0 } : {}),
           startedAtMs: chosenAct.startedAtMs ?? Date.now(),
         };
         const plainObj = {};
@@ -705,15 +876,21 @@
 
         if (rawLanes) {
           const nowMs = Date.now();
+          const current = nextLanes[botId];
+          const previous = current?.groupId === resolvedGroupId ? current : null;
+          const created = Date.parse(grpObj?.createdAt);
           const normalized = rawLanes.map((l, idx) => ({
             ...l,
             id: l.id || l.laneId || `lane_${idx + 1}`,
             label: l.label || l.title || l.objective || l.query || `Lane ${idx + 1}`,
             status: l.status || l.state || 'running',
-            startedAtMs: l.startedAtMs ?? grpObj?.startedAtMs ?? nowMs,
+            startedAtMs: l.startedAtMs ?? previous?.lanes?.find(row => row.id === (l.id || l.laneId))?.startedAtMs ??
+              (['running', 'steered'].includes(l.status || l.state) ? nowMs : null),
           }));
           const hasActive = normalized.some(l => this._isActiveLaneStatus(l.status));
-          if (!hasActive) {
+          // A lane can finish one frame before the group begins synthesis.
+          // Only a group terminal event closes a known running group.
+          if (!hasActive && grpObj?.status !== 'running' && !grpObj?.synthesizing) {
             if (resolvedGroupId) this._markLaneGroupCompleted(resolvedGroupId);
             const curGrp = nextLanes[botId];
             if (!curGrp || !resolvedGroupId || curGrp.groupId === resolvedGroupId) {
@@ -728,7 +905,11 @@
           }
           nextLanes[botId] = {
             groupId: resolvedGroupId || `lg_${nowMs}`,
-            startedAtMs: grpObj?.startedAtMs ?? nowMs,
+            status: grpObj?.status,
+            synthesizing: grpObj?.synthesizing === true,
+            synthesisStartedAtMs: grpObj?.synthesisStartedAtMs,
+            targets: grpObj?.targets ?? previous?.targets,
+            startedAtMs: grpObj?.startedAtMs ?? (Number.isFinite(created) ? created : previous?.startedAtMs ?? nowMs),
             lanes: normalized,
           };
           return { activeLanesByBot: nextLanes, syncRunning: false };
@@ -747,11 +928,14 @@
           if (existing.groupId && this._completedLaneGroupIds.has(existing.groupId) && !resolvedGroupId) {
             return null;
           }
+          const previous = existing.lanes.find(l => l.id === lid);
           const updated = upsertById(existing.lanes, {
+            ...previous,
+            ...singleLane,
             id: lid,
-            label: singleLane.label || singleLane.title || lid,
-            status: singleLane.status || singleLane.state || 'running',
-            startedAtMs: singleLane.startedAtMs ?? Date.now(),
+            label: singleLane.label || singleLane.title || previous?.label || lid,
+            status: singleLane.status || singleLane.state || previous?.status || 'running',
+            startedAtMs: singleLane.startedAtMs ?? previous?.startedAtMs ?? null,
           });
           if (!updated.some(l => this._isActiveLaneStatus(l.status))) {
             const doneGroupId = existing.groupId || resolvedGroupId;
@@ -773,6 +957,7 @@
         this.setState((prev) => {
           const next = { ...(prev.replyTargetByBot ?? {}) };
           const messageId = String(target?.messageId ?? '').trim();
+          if (messageId && prev.chatMessagesByBot?.[botId]?.some(m => m.id === messageId && ['selection', 'profile_note'].includes(m.metadata?.source))) return prev;
           if (!target || !messageId) {
             if (!(botId in next)) return prev;
             delete next[botId];
@@ -829,7 +1014,7 @@
         const cleanBotId = botId.trim();
         const cleanMsgId = messageId.trim();
         const existingMsg = (this.state.chatMessagesByBot?.[cleanBotId] ?? []).find(m => m?.id === cleanMsgId);
-        if (existingMsg?.optimistic) return false;
+        if (existingMsg?.optimistic || ['selection', 'profile_note'].includes(existingMsg?.metadata?.source)) return false;
         if (this.state.pinnedMessageIdByBot?.[cleanBotId] === cleanMsgId) return true;
         let nextPinned = null;
         this.setState((prev) => {
@@ -873,9 +1058,10 @@
 
       hasActiveLanes(botId) {
         if (!botId) return false;
-        const lanes = this.state.activeLanesByBot?.[botId]?.lanes;
+        const group = this.state.activeLanesByBot?.[botId];
+        const lanes = group?.lanes;
         if (!Array.isArray(lanes)) return false;
-        return lanes.some(l => this._isActiveLaneStatus(l?.status));
+        return group.synthesizing || (group.status === 'running' && lanes.length > 0) || lanes.some(l => this._isActiveLaneStatus(l?.status));
       }
 
       // -----------------------------------------------------------------------
@@ -914,7 +1100,7 @@
             return {
               ...prev,
               loading: false,
-              loaded: true,
+              loaded: prev.loaded || Array.isArray(payload.bots),
               streamConnected: true,
               bots,
               selectedBotId,
@@ -925,9 +1111,9 @@
               activeRunsByBot: nextActiveRuns,
               activeLanesByBot: {},
               approvals: Array.isArray(payload.approvals) ? payload.approvals : prev.approvals,
-              missions: Array.isArray(payload.missions) ? payload.missions : prev.missions,
+              missions: Array.isArray(payload.missions) ? dotsMergeMissions(prev.missions, payload.missions) : prev.missions,
               deliveries: Array.isArray(payload.deliveries) ? payload.deliveries : prev.deliveries,
-              ...(payload.settings ? { settings: { ...prev.settings, ...payload.settings } } : {}),
+              settings: dotsMergeSettings(prev.settings, payload.settings),
             };
           });
           return;
@@ -959,6 +1145,8 @@
         }
 
         if (type === 'onboarding.reset') {
+          this.generation++;
+          this.surfaceDrafts.clear();
           this._activeRunsByBot.clear();
           this._pendingOptimisticByBot.clear();
           this._completedRunIds.clear();
@@ -976,8 +1164,11 @@
             chatHistoryLoadedByBot: {},
             pinnedMessageIdByBot: {},
             deliveries: [],
+            missions: [],
             selectedBotId: null,
             activeView: 'bot',
+            dotsSettingsSection: null,
+            dotsTodayFocus: null,
             runningBotIds: {},
             botActivityByBot: {},
             activeRunsByBot: {},
@@ -991,6 +1182,7 @@
         }
 
         if (type === 'settings.updated') {
+          if (payload.settings?.revision < this.state.settings?.revision) return;
           if (payload.settings) {
             const s = payload.settings;
             this.setState(prev => ({
@@ -1034,6 +1226,7 @@
         if (type === 'bot.created' || type === 'bot.updated') {
           const bot = payload.bot ?? payload.manifest ?? payload;
           if (bot?.id) {
+            if (bot.revision < this.state.botDetailsById[bot.id]?.manifest?.revision) return;
             this.setState(prev => ({
               ...prev,
               bots: sortBotsPrimeFirst(upsertById(prev.bots, bot)),
@@ -1047,6 +1240,7 @@
         if (type === 'bot.archived' || type === 'bot.deleted') {
           const botId = payload.botId ?? payload.id;
           if (botId) {
+            this.surfaceDrafts.clear(botId);
             this._bumpBotCancelEpoch(botId);
             this._clearBotActiveRuns(botId, { preservePending: false, markCompleted: true });
             this._pendingOptimisticByBot.delete(botId);
@@ -1113,6 +1307,7 @@
               || (type.includes('triggered') && !payload.botId)
             );
             if (clearGlobal) {
+              this.surfaceDrafts.clear();
               this._globalCancelEpoch += 1;
               for (const bid of [...this._activeRunsByBot.keys()]) {
                 this._clearBotActiveRuns(bid, { preservePending: false, markCompleted: true });
@@ -1176,7 +1371,11 @@
         if (type.startsWith('mission.')) {
           const mission = payload.mission ?? payload;
           if (mission?.id) {
-            this.setState(prev => ({ ...prev, missions: upsertById(prev.missions, mission, true) }));
+            this.setState(prev => {
+              const live = prev.missions.find(m => m.id === mission.id);
+              return live?.assignment && live.revision >= mission.revision
+                ? prev : { ...prev, missions: upsertById(prev.missions, mission, true) };
+            });
           }
           return;
         }
@@ -1217,7 +1416,9 @@
           if (msg?.id && msg?.botId) {
             this.setState((prev) => {
               const cur = prev.chatMessagesByBot[msg.botId] ?? [];
-              const nextList = msg.role === 'user'
+              // Excerpt questions have no optimistic counterpart. A normal
+              // draft with the same wording can be in flight independently.
+              const nextList = msg.role === 'user' && msg.metadata?.source !== 'selection'
                 ? this._reconcileIncomingUserMessage(cur, msg.botId, msg)
                 : this._sortMessagesChrono(upsertById(cur, msg, false));
               return {
@@ -1317,6 +1518,9 @@
             phase: phase || existing?.phase || 'typing',
             label: payload.label ?? existing?.label ?? null,
             route: payload.route ?? existing?.route ?? null,
+            effort: payload.effort ?? existing?.effort ?? null,
+            stage: payload.stage ?? (payload.label ? null : existing?.stage),
+            toolCount: payload.toolCount ?? existing?.toolCount ?? 0,
             startedAtMs: payload.startedAtMs ?? existing?.startedAtMs ?? Date.now(),
             isPending: false,
             seq: ++this._seq,
@@ -1374,6 +1578,93 @@
           return;
         }
 
+        // ---- Deep Dive State, Overlay & Autonomous Frames (`dive/*`) ----
+        if (type === 'dive.state') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const sessionId = payload.sessionId ?? payload.id ?? null;
+            const phase = payload.phase ?? 'idle';
+            const nextSession = !sessionId && (phase === 'idle' || phase === 'ended')
+              ? null
+              : {
+                  ...(cur.session ?? {}),
+                  id: sessionId ?? cur.session?.id ?? null,
+                  botId: payload.botId ?? cur.session?.botId ?? null,
+                  phase,
+                  source: payload.source ?? cur.session?.source ?? '',
+                  mode: payload.mode ?? cur.session?.mode ?? 'local',
+                  count: Number.isFinite(payload.count) ? payload.count : (cur.session?.count ?? 0),
+                  reason: payload.reason ?? '',
+                };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                ...(typeof payload.supported === 'boolean' ? { supported: payload.supported } : {}),
+                session: nextSession,
+              },
+            };
+          });
+          return;
+        }
+        if (type === 'dive.overlay') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const prevOv = cur.overlay ?? {};
+            const nextOverlay = {
+              ...prevOv,
+              ...(payload.botId !== undefined ? { botId: payload.botId } : {}),
+              ...(payload.capsuleMode ? { capsuleMode: payload.capsuleMode } : {}),
+              ...(payload.position !== undefined ? { position: payload.position } : {}),
+              ...(typeof payload.expandedActions === 'boolean' ? { expandedActions: payload.expandedActions } : {}),
+              ...(typeof payload.clickThrough === 'boolean' ? { clickThrough: payload.clickThrough } : {}),
+              ...(payload.activeLayer ? { activeLayer: payload.activeLayer } : {}),
+              ...(payload.paletteColor ? { paletteColor: payload.paletteColor } : {}),
+              ...(Number.isFinite(payload.strokeCount) ? { strokeCount: payload.strokeCount } : {}),
+              ...(Array.isArray(payload.primitives) ? { primitives: payload.primitives } : {}),
+            };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                overlayOpen: cur.overlayOpen || (Array.isArray(nextOverlay.primitives) && nextOverlay.primitives.length > 0),
+                overlay: nextOverlay,
+              },
+            };
+          });
+          return;
+        }
+        if (type === 'dive.autonomous') {
+          this.setState((prev) => {
+            const cur = prev.dive ?? {};
+            const runId = payload.runId ?? payload.id ?? null;
+            const status = payload.status ?? '';
+            const nextAuto = !runId && status === 'idle'
+              ? null
+              : {
+                  ...(cur.autonomous ?? {}),
+                  runId,
+                  id: runId,
+                  botId: payload.botId ?? cur.autonomous?.botId ?? null,
+                  mode: payload.mode ?? cur.autonomous?.mode ?? 'guide',
+                  status: status || cur.autonomous?.status || 'running',
+                  currentStep: Number.isFinite(payload.currentStep) ? payload.currentStep : (cur.autonomous?.currentStep ?? 0),
+                  totalSteps: Number.isFinite(payload.totalSteps) ? payload.totalSteps : (cur.autonomous?.totalSteps ?? 0),
+                  awaitingApprovalId: payload.awaitingApprovalId !== undefined ? payload.awaitingApprovalId : (cur.autonomous?.awaitingApprovalId ?? null),
+                  targetApp: payload.targetApp ?? cur.autonomous?.targetApp ?? '',
+                  reason: payload.reason ?? '',
+                };
+            return {
+              ...prev,
+              dive: {
+                ...cur,
+                autonomous: nextAuto,
+              },
+            };
+          });
+          return;
+        }
+
         // ---- Live Voice Call Stream Frames (`call.*`) ----
         // Reject stale call.* frames after hangup or from an old callId!
         if (type === 'call.ended' && payload.callId && payload.callId !== this.state.call.callId) {
@@ -1392,11 +1683,18 @@
           if (payload.callId !== this.state.call.callId || (!payload.callId && type !== 'call.ended')) return;
         }
 
+        if (type === 'call.ending') {
+          // Stop the microphone before the final transcript has finished saving.
+          this.applyFrame({ type: 'call.ended', payload: { callId: payload.callId } });
+          return;
+        }
+
         if (type === 'call.started') {
           // A broadcast from another window must never start this window's microphone.
           if (!this.state.call.active || !this.callAttempt || payload.requestId !== this.callAttempt || !payload.callId) return;
           if (payload.botId && payload.botId !== this.state.call.botId) return;
           if (this.state.call.callId && this.state.call.callId !== payload.callId) return;
+          this._callWatch?.started(payload);
           this.setState((prev) => {
             const bot = prev.bots.find(b => b.id === payload.botId);
             return {
@@ -1410,6 +1708,8 @@
                 botEmoji: payload.botEmoji ?? bot?.emojiOrIcon ?? prev.call.botEmoji ?? '★',
                 state: normalizeCallState(payload.state, 'listening'),
                 startedAtMs: prev.call.startedAtMs ?? Date.now(),
+                language: payload.language ?? prev.call.language,
+                actualVoice: payload.tts?.voice ?? prev.call.actualVoice,
                 sttModelId: payload.sttModelId ?? payload.sttModel ?? prev.call.sttModelId,
                 ttsEngineId: payload.tts?.engineId ?? payload.ttsEngineId ?? prev.call.ttsEngineId,
                 ttsActualEngineId: payload.tts?.lastActual?.actualEngineId ?? payload.ttsActualEngineId ?? payload.tts?.engineId ?? payload.ttsEngineId ?? prev.call.ttsActualEngineId,
@@ -1425,16 +1725,15 @@
         }
 
         if (type === 'call.state') {
+          const next = normalizeCallState(payload.state, this.state.call.state);
           this.setState(prev => ({
             ...prev,
             call: {
               ...prev.call,
-              state: normalizeCallState(payload.state, prev.call.state),
+              // Capture indicators are derived from the local gates below.
+              state: next === 'hold' || next === 'muted' ? 'listening' : next,
               ttfaMs: typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs,
-              muted: typeof payload.muted === 'boolean' ? payload.muted : prev.call.muted,
-              onHold: typeof payload.held === 'boolean'
-                ? payload.held
-                : (typeof payload.onHold === 'boolean' ? payload.onHold : prev.call.onHold),
+              ...remoteCaptureStops(prev.call, payload),
             },
           }));
           return;
@@ -1500,7 +1799,7 @@
               ...prev,
               call: {
                 ...prev.call,
-                state: done ? 'listening' : 'speaking',
+                state: prev.call.onHold ? 'hold' : (done && !payload.playbackPending ? 'listening' : 'speaking'),
                 ttfaMs: typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs,
                 transcript: list.slice(-80),
               },
@@ -1514,7 +1813,10 @@
           return;
         }
         if (type === 'call.tts.chunk') {
-          this.setState((prev) => {
+          // Only the active player can tell whether a packet is playable.
+          // In particular, a late packet must not resurrect an interrupted
+          // speaker or change the displayed voice after a trip through chat.
+          const markPlaying = () => this.setState((prev) => {
             const ttfaMs = typeof payload.ttfaMs === 'number' ? payload.ttfaMs : prev.call.ttfaMs;
             return {
               ...prev,
@@ -1532,7 +1834,7 @@
             };
           });
           for (const fn of [...this.ttsChunkListeners]) {
-            try { fn(payload); } catch {}
+            try { fn(payload, markPlaying); } catch {}
           }
           return;
         }
@@ -1657,7 +1959,7 @@
               ttsFallbackReason: nextEngine ? (payload.tts?.lastActual?.fallbackReason ?? payload.ttsFallbackReason ?? null) : prev.call.ttsFallbackReason,
               fastBrain: formatBrainId(payload.fastBrain, prev.call.fastBrain),
               deepBrain: formatBrainId(payload.deepBrain, prev.call.deepBrain),
-              muted: typeof payload.muted === 'boolean' ? payload.muted : prev.call.muted,
+              ...remoteCaptureStops(prev.call, payload),
               autoDeepEnabled: typeof payload.autoDeep === 'boolean'
                 ? payload.autoDeep
                 : (typeof payload.autoDeepEnabled === 'boolean' ? payload.autoDeepEnabled : prev.call.autoDeepEnabled),
@@ -1668,6 +1970,11 @@
 
         if (type === 'call.ended') {
           this.callAttempt = null;
+          this._callWatch?.stop();
+          this._inputRequests?.mute?.abort();
+          this._inputRequests?.hold?.abort();
+          this._inputRequests = null;
+          this.releaseCallAudio?.(payload.callId);
           const rec = payload.callRecord ?? null;
           const sumMsg = payload.summaryMessage ?? null;
           this.setState((prev) => {
@@ -1709,18 +2016,13 @@
 
       selectBot(botId) {
         if (!botId) return;
-        const prevBotId = this.state.selectedBotId;
-        const switched = prevBotId !== botId;
-        if (switched) {
-          this.pendingAttachments = [];
-        }
         writeStoredPref('dsh.dots.lastBotId', botId);
         this.setState(prev => ({
           ...prev,
           activeView: 'bot',
           selectedBotId: botId,
+          ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
           rightPanelMode: prev.rightPanelMode === 'call_detail' ? 'chats' : prev.rightPanelMode,
-          ...(switched ? { pendingAttachments: [] } : {}),
         }));
         void this.loadBotDetail(botId);
         void this.loadBotRuntime(botId);
@@ -1728,8 +2030,8 @@
 
       setRightPanelOpen(open) {
         const flag = Boolean(open);
-        writeStoredPref('dsh.dots.rightPanelOpen', flag);
-        this.setState(prev => ({ ...prev, rightPanelOpen: flag }));
+        if (!this.state.compactStudio && !this.state.selectionReviewBotId) writeStoredPref('dsh.dots.rightPanelOpen', flag);
+        this.setState(prev => ({ ...prev, rightPanelOpen: flag, selectionReviewBotId: null }));
       }
 
       toggleRightPanel() {
@@ -1742,11 +2044,12 @@
         this.setState(prev => (prev.rightPanelWidth === clamped ? prev : { ...prev, rightPanelWidth: clamped }));
       }
 
-      openBotProfile(botId = null, tab = null) {
+      openBotProfile(botId = null, tab = null, { fromSelection = false } = {}) {
         const targetId = botId || this.state.selectedBotId || PRIME_BOT_ID;
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!fromSelection && !this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
+          selectionReviewBotId: fromSelection ? targetId : null,
           selectedBotId: targetId,
           rightPanelOpen: true,
           rightPanelMode: 'profile',
@@ -1761,13 +2064,13 @@
       }
 
       openChatsList() {
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
-        this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', activeCallDetailId: null }));
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
+        this.setState(prev => ({ ...prev, rightPanelOpen: true, rightPanelMode: 'chats', selectionReviewBotId: null, activeCallDetailId: null }));
       }
 
       async openCallDetail(callId) {
         if (!callId) return;
-        writeStoredPref('dsh.dots.rightPanelOpen', true);
+        if (!this.state.compactStudio) writeStoredPref('dsh.dots.rightPanelOpen', true);
         this.setState(prev => ({
           ...prev,
           rightPanelOpen: true,
@@ -1805,8 +2108,13 @@
         this.setState(prev => ({ ...prev, chatFolder: folder }));
       }
 
-      setActiveView(view) {
-        this.setState(prev => ({ ...prev, activeView: view }));
+      openDotsSettings(section = 'general') {
+        this.setState({ dotsSettingsSection: section });
+        this.setActiveView('settings');
+      }
+
+      setActiveView(view, dotsTodayFocus = null) {
+        this.setState(prev => ({ ...prev, activeView: view, dotsTodayFocus, ...(prev.compactStudio ? { rightPanelOpen: false } : {}) }));
         if (view === 'approvals') void this.loadApprovals();
         if (view === 'life_graph') void this.queryMemory({ scope: 'life_graph', q: '' });
         if (view === 'cloud') void this.loadCloud();
@@ -1837,6 +2145,9 @@
 
       async loadAll() {
         const gen = this.generation;
+        const initialMissions = this.state.missions;
+        const startedEmpty = !this.state.bots.some(bot => bot.status !== 'archived');
+        if (!this.state.loaded && !this.state.loading) this.setState({ loading: true });
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
             this.api(API.BOTS),
@@ -1850,8 +2161,13 @@
           ]);
           if (this.disposed || gen !== this.generation) return;
 
+          // A failed request is not an empty account. During setup the first
+          // assistant may arrive over follow before the initial empty GET.
+          const receivedBots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots);
           this.setState((prev) => {
-            const bots = botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots)
+            const staleSetup = startedEmpty && prev.bots.some(bot => bot.status !== 'archived')
+              && !(receivedBots && botsRes.value.bots.some(bot => bot.status !== 'archived'));
+            const bots = receivedBots && !staleSetup
               ? sortBotsPrimeFirst(botsRes.value.bots)
               : prev.bots;
             const templates = templatesRes.status === 'fulfilled' && Array.isArray(templatesRes.value?.templates)
@@ -1862,20 +2178,21 @@
               : prev.approvals;
             const ks = ksRes.status === 'fulfilled' ? ksRes.value : null;
             const missions = missionsRes.status === 'fulfilled' && Array.isArray(missionsRes.value?.missions)
-              ? missionsRes.value.missions
+              ? dotsMergeMissions(prev.missions, missionsRes.value.missions, null, initialMissions)
               : prev.missions;
             const deliveries = deliveriesRes.status === 'fulfilled' && Array.isArray(deliveriesRes.value?.deliveries)
               ? deliveriesRes.value.deliveries
               : prev.deliveries;
             const routing = routingRes.status === 'fulfilled' && routingRes.value
               ? {
+                  responsiveness: routingRes.value.responsiveness ?? prev.routing.responsiveness,
                   matrix: routingRes.value.matrix ?? prev.routing.matrix,
                   dailyCashUsd: routingRes.value.dailyCashUsd ?? prev.routing.dailyCashUsd,
                   routes: Array.isArray(routingRes.value.routes) ? routingRes.value.routes : prev.routing.routes,
                 }
               : prev.routing;
-            const settings = settingsRes.status === 'fulfilled' && settingsRes.value?.settings
-              ? { ...prev.settings, ...settingsRes.value.settings }
+            const settings = !staleSetup && settingsRes.status === 'fulfilled' && settingsRes.value?.settings
+              ? dotsMergeSettings(prev.settings, settingsRes.value.settings)
               : prev.settings;
 
             const liveBots = bots.filter(b => b.status !== 'archived');
@@ -1884,7 +2201,7 @@
               : (liveBots.find(b => b.role === 'chief_meta')?.id ?? liveBots[0]?.id ?? null);
 
             let nextPinned = prev.pinnedMessageIdByBot ?? {};
-            if (botsRes.status === 'fulfilled' && Array.isArray(botsRes.value?.bots)) {
+            if (receivedBots && !staleSetup) {
               const liveBotIds = new Set(liveBots.map(b => b.id));
               let pruned = false;
               const filtered = {};
@@ -1901,7 +2218,7 @@
             return {
               ...prev,
               loading: false,
-              loaded: true,
+              loaded: prev.loaded || receivedBots,
               bots,
               templates,
               approvals,
@@ -1935,6 +2252,8 @@
             if (!this.disposed && !st?.available && typeof setTimeout === 'function') {
               for (const delay of [800, 2500]) {
                 const tid = setTimeout(() => {
+                  const idx = this._dictationRetryTimers.indexOf(tid);
+                  if (idx >= 0) this._dictationRetryTimers.splice(idx, 1);
                   if (!this.disposed && !this.state.dictation?.hostAvailable) {
                     void this.loadDictationStatus().catch(() => {});
                   }
@@ -1943,8 +2262,10 @@
               }
             }
           }).catch(() => {});
+          return receivedBots;
         } catch {
-          if (!this.disposed) this.setState(prev => ({ ...prev, loading: false, loaded: true }));
+          if (!this.disposed && gen === this.generation) this.setState({ loading: false });
+          return false;
         }
       }
 
@@ -2004,6 +2325,7 @@
           const data = await this.api(`${API.BOTS}?botId=${encodeURIComponent(botId)}`);
           if (!data || this.disposed) return null;
           this.setState((prev) => {
+            if (data.manifest?.revision < prev.botDetailsById[botId]?.manifest?.revision) return prev;
             const incomingMsgs = Array.isArray(data.chatMessages) ? data.chatMessages : null;
             let mergedMsgs = prev.chatMessagesByBot[botId];
             if (incomingMsgs) {
@@ -2025,7 +2347,7 @@
               const consumedIncomingIds = new Set();
               const stillPending = [];
               if (pendingMap && pendingMap.size > 0) {
-                const incomingUsers = incomingMsgs.filter(m => m?.role === 'user' && m?.id);
+                const incomingUsers = incomingMsgs.filter(m => m?.role === 'user' && m?.id && m.metadata?.source !== 'selection');
                 const findMatch = (m, optMeta, optReplyKey, optAttCount, strict) => incomingUsers.find((inc) => {
                   if (consumedIncomingIds.has(inc.id)) return false;
                   const incRunId = inc.runId || inc.metadata?.runId || null;
@@ -2143,6 +2465,7 @@
             selectedBotId: data.manifest.id,
             activeView: 'bot',
             newBotModalOpen: false,
+            ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
             approvals: data.pendingApproval ? upsertById(prev.approvals, data.pendingApproval, true) : prev.approvals,
           }));
           void this.loadBotDetail(data.manifest.id);
@@ -2160,6 +2483,7 @@
             selectedBotId: data.manifest.id,
             activeView: 'bot',
             newBotModalOpen: false,
+            ...(prev.compactStudio ? { rightPanelOpen: false } : {}),
           }));
           void this.loadBotDetail(data.manifest.id);
           this.showToast(tpl(this.t('toast.created'), { name: data.manifest.name }), 'success');
@@ -2219,6 +2543,7 @@
           return data;
         }
         if (data?.archived) {
+          this.surfaceDrafts.clear(botId);
           const name = this.state.bots.find(b => b.id === botId)?.name || botId;
           this._bumpBotCancelEpoch(botId);
           this._clearBotActiveRuns(botId, { preservePending: false, markCompleted: true });
@@ -2281,7 +2606,8 @@
               dictation: {
                 available: Boolean(data.available || browserFallback),
                 hostAvailable: Boolean(data.available),
-                provider: data.available ? (data.provider || 'localVoice') : (browserFallback ? 'browser' : 'none'),
+                provider: data.available ? data.provider : (browserFallback ? 'browser' : 'none'),
+                providerId: data.providerId ?? null,
                 providerLabel: data.providerLabel ?? null,
                 modelId: data.modelId ?? null,
                 language: data.language ?? 'auto',
@@ -2291,7 +2617,9 @@
           }
           return data;
         } catch {
-          if (!this.disposed) {
+          // A transient probe failure must not switch a known host to the
+          // browser or take away the owner's retry button.
+          if (!this.disposed && !this.state.dictation?.hostAvailable) {
             this.setState(prev => ({
               ...prev,
               dictation: {
@@ -2299,6 +2627,9 @@
                 available: browserFallback,
                 hostAvailable: false,
                 provider: browserFallback ? 'browser' : 'none',
+                providerId: null,
+                providerLabel: null,
+                modelId: null,
                 browserFallback,
               },
             }));
@@ -2307,10 +2638,13 @@
         }
       }
 
-      async transcribeDictation({ audioBase64, language, previousText = '' } = {}) {
+      async transcribeDictation({ audioBase64, language, expectedProvider, expectedProviderId, previousText } = {}) {
         return this.api(API.DICTATION_TRANSCRIBE, {
           method: 'POST',
-          body: { audioBase64, language, previousText },
+          body: {
+            audioBase64, language, expectedProvider, expectedProviderId,
+            ...(expectedProvider === 'localVoice' && previousText ? { previousText } : {}),
+          },
         });
       }
 
@@ -2348,13 +2682,38 @@
             method: 'POST',
             body: { action: 'abort_run', botId, ...(runIdToAbort ? { runId: runIdToAbort } : {}) },
           });
-        } catch {}
+        } catch {
+          this.showToast(dotsText(this.t, 'Could not confirm cancellation. Check activity.', 'Не удалось подтвердить остановку. Проверьте активность.'), 'error');
+          void this.loadBotDetail(botId);
+        }
       }
 
-      async triggerBot(botId, { promptOverride = null, dryRun = false, attachments = [], replyTo = null } = {}) {
+      async submitSurface({ botId, messageId, surfaceId, answers }) {
+        const generation = this._globalCancelEpoch;
+        const data = await this.api('/api/proactive-bots/surfaces', {
+          method: 'POST', body: { action: 'submit', botId, messageId, surfaceId, answers },
+        });
+        if (!data?.userMessage?.id || data.userMessage.botId !== botId) throw new Error('Invalid form receipt');
+        if (this.disposed || generation !== this._globalCancelEpoch) return;
+        this.setState(prev => {
+          const messages = prev.chatMessagesByBot[botId] ?? [];
+          if (!messages.some(m => m.id === messageId && m.botId === botId)) return prev;
+          let next = upsertById(messages, data.userMessage, false);
+          if (data.chatMessage?.id && data.chatMessage.botId === botId) next = upsertById(next, data.chatMessage, false);
+          return { ...prev, chatMessagesByBot: { ...prev.chatMessagesByBot, [botId]: this._sortMessagesChrono(next) } };
+        });
+        if (data.replay) void this.loadBotDetail(botId);
+        if (data.interrupted) this.showToast(dotsText(this.t, 'Answer saved. The bot could not finish its reply.', 'Ответ сохранён. Бот не смог закончить сообщение.'), 'error');
+      }
+
+      async triggerBot(botId, { promptOverride = null, dryRun = false, attachments = [], replyTo = null, contextSource = null, shareId = null } = {}) {
         const userText = promptOverride ? String(promptOverride).trim() : '';
         const cleanAtts = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
         const wireReplyTo = normalizeReplyToPayload(replyTo);
+        if (wireReplyTo && this.state.chatMessagesByBot?.[botId]?.some(m =>
+            m.id === wireReplyTo.messageId && ['selection', 'profile_note'].includes(m.metadata?.source))) {
+          throw new Error(dotsText(this.t, 'This message cannot be quoted.', 'Это сообщение нельзя цитировать.'));
+        }
         const optimisticReplyTo = wireReplyTo
           ? {
               messageId: wireReplyTo.messageId,
@@ -2367,9 +2726,12 @@
         const optId = `msg_u_${nowMs}_${++this._seq}_${Math.random().toString(36).slice(2, 6)}`;
         const pendingKey = `pending_${nowMs}_${++this._seq}`;
         const startCancelEpoch = this._getBotCancelEpoch(botId);
-        const typingLabel = /[А-Яа-яЁё]/u.test(userText) ? 'Печатает…' : 'Typing…';
-        const hasOptimisticUserMsg = Boolean(userText || cleanAtts.length > 0);
-        const useAsyncTwoBeat = Boolean(this.state.streamConnected && hasOptimisticUserMsg && !dryRun);
+        const typingLabel = dotsText(this.t, 'Typing…', 'Печатает…');
+        // A reviewed excerpt is a one-use request. Only the server knows
+        // whether it may be shown in chat. Do not copy it into pending state.
+        const hasContent = Boolean(userText || cleanAtts.length > 0);
+        const hasOptimisticUserMsg = hasContent && contextSource !== 'deepdive';
+        const useAsyncTwoBeat = Boolean(this.state.streamConnected && hasContent && !dryRun);
 
         if (hasOptimisticUserMsg) {
           this._ensurePendingOptMap(botId).set(optId, {
@@ -2428,7 +2790,8 @@
               action: 'trigger',
               botId,
               promptOverride: userText || undefined,
-              ...(cleanAtts.length > 0 ? { attachments: cleanAtts } : {}),
+              ...(contextSource === 'deepdive' ? { contextSource, shareId } : {}),
+              ...(cleanAtts.length > 0 ? { attachments: cleanAtts.map(({ id }) => ({ id })) } : {}),
               ...(wireReplyTo ? { replyTo: wireReplyTo } : {}),
               dryRun,
               ...(useAsyncTwoBeat ? { async: true } : {}),
@@ -2638,6 +3001,7 @@
             return b;
           });
           if (action === 'pause_all') {
+            this.surfaceDrafts.clear();
             this._globalCancelEpoch += 1;
             for (const bid of [...this._activeRunsByBot.keys()]) {
               this._clearBotActiveRuns(bid, { preservePending: false, markCompleted: true });
@@ -2708,20 +3072,22 @@
             approvals: upsertById(prev.approvals, data.approval),
             ...(data.bot?.id ? { bots: sortBotsPrimeFirst(upsertById(prev.bots, data.bot)) } : {}),
           }));
-          this.showToast(tpl(this.t('toast.approvalDecided'), { decision }), 'success');
+          if (data.approval.actionType === 'memory.own_read') {
+            if (data.applied && data.bot?.id) this.applyFrame({ type: 'bot/updated', payload: { bot: data.bot } });
+          } else this.showToast(tpl(this.t('toast.approvalDecided'), { decision }), 'success');
         }
         return data;
       }
 
       async loadMissions(botId = null) {
+        const gen = this.generation;
+        const initial = this.state.missions;
         const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
         const data = await this.api(`${API.MISSIONS}${qs}`);
-        if (data?.missions) {
+        if (!this.disposed && gen === this.generation && Array.isArray(data?.missions)) {
           this.setState(prev => ({
             ...prev,
-            missions: botId
-              ? [...data.missions, ...prev.missions.filter(m => m.botId !== botId)]
-              : data.missions,
+            missions: dotsMergeMissions(prev.missions, data.missions, botId, initial),
           }));
         }
         return data?.missions ?? [];
@@ -2737,18 +3103,31 @@
       }
 
       async queryMemory({ scope = 'life_graph', q = '', botId = null } = {}) {
+        const own = scope === 'bot_memory' && botId;
+        const read = own && Symbol();
+        const before = own && this.state.memory.botRecordsByBotId[botId];
+        if (own) this._memoryReads.set(botId, read);
         const params = new URLSearchParams();
         if (scope) params.set('scope', scope);
         if (q) params.set('q', q);
         if (botId) params.set('botId', botId);
         const data = await this.api(`${API.MEMORY}?${params.toString()}`);
         if (!data) return null;
+        if (own) {
+          if (this.disposed || this._memoryReads.get(botId) !== read) return data;
+          this._memoryReads.delete(botId);
+          // A slow profile load must not erase a just-saved note or undo a pin.
+          if (before !== this.state.memory.botRecordsByBotId[botId]) return this.queryMemory({ scope, q, botId });
+        }
         this.setState((prev) => {
           const memory = { ...prev.memory };
           if (scope === 'life_graph') {
             const rawHits = Array.isArray(data.hits) ? data.hits : (Array.isArray(data.records) ? data.records : []);
             memory.lifeGraphHits = rawHits.map(item => (item?.edge ? { ...item.edge, score: item.score } : item));
           } else if (botId) {
+            if (scope === 'bot_memory') memory.remindersByBotId = {
+              ...memory.remindersByBotId, [botId]: Array.isArray(data.reminders) ? data.reminders : [],
+            };
             memory.botRecordsByBotId = {
               ...memory.botRecordsByBotId,
               [botId]: Array.isArray(data.records) ? data.records : [],
@@ -2759,6 +3138,16 @@
           return { ...prev, memory };
         });
         return data;
+      }
+
+      async cancelReminder(botId, item) {
+        try {
+          await this.api(API.MEMORY, { method: 'POST', body: {
+            action: 'cancel_reminder', botId, id: item.id, expiresAt: item.expiresAt,
+          } });
+        } finally {
+          await this.queryMemory({ scope: 'bot_memory', botId });
+        }
       }
 
       async confirmT2(recordId, kind = 'edge') {
@@ -2800,21 +3189,18 @@
         return data;
       }
 
-      async addBotMemoryNote({ botId, layer = 'working_core', title = '', content = '', pinned = false } = {}) {
+      async addBotMemoryNote({ botId, layer = 'working_core', title = '', content = '', pinned = false, expectedRevision, expectedCreatedAt } = {}) {
         if (!botId || !String(content).trim()) return null;
         const data = await this.api(API.MEMORY, {
           method: 'POST',
-          body: { action: 'add_note', botId, layer, title: String(title || '').trim(), content: String(content).trim(), pinned: Boolean(pinned) },
+          body: { action: 'add_note', botId, layer, title: String(title || '').trim(), content: String(content).trim(), pinned: Boolean(pinned),
+            expectedRevision, expectedCreatedAt },
         });
-        const record = data?.record ?? {
-          id: `mem_${Date.now()}`,
-          botId,
-          layer,
-          title: String(title || content).trim().slice(0, 48),
-          content: String(content).trim(),
-          pinned: Boolean(pinned),
-          createdAt: new Date().toISOString(),
-        };
+        const record = data?.record;
+        if (!record?.id || record.botId !== botId || record.layer !== layer || record.compartment !== 'PERSONAL_PRIVATE') {
+          throw new Error(dotsText(this.t, 'Could not confirm the save. Check the notes before retrying.',
+            'Не удалось подтвердить сохранение. Проверьте заметки перед повторной попыткой.'));
+        }
         this.setState(prev => ({
           ...prev,
           memory: {
@@ -2864,7 +3250,7 @@
         const data = await this.api(API.MEMORY, { method: 'POST', body: { action: 'clear_all' } });
         this.setState(prev => ({
           ...prev,
-          memory: { ...prev.memory, lifeGraphHits: [], botRecordsByBotId: {} },
+          memory: { ...prev.memory, lifeGraphHits: [], botRecordsByBotId: {}, remindersByBotId: {} },
         }));
         this.showToast(this.t('toast.saved'), 'success');
         return data;
@@ -2904,6 +3290,7 @@
           body: { action: 'complete', ...payload },
         });
         const bot = data?.bot ?? data?.manifest ?? null;
+        if (!bot?.id) throw new Error('Missing onboarding confirmation');
         const welcomeMsg = data?.welcomeMessage ?? null;
         this.setState((prev) => {
           const bots = bot?.id ? sortBotsPrimeFirst(upsertById(prev.bots, bot)) : prev.bots;
@@ -2947,6 +3334,9 @@
 
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
+        this.generation++;
+        this._memoryReads.clear();
+        this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();
         this._completedRunIds.clear();
@@ -2964,8 +3354,11 @@
           chatHistoryLoadedByBot: {},
           pinnedMessageIdByBot: {},
           deliveries: [],
+          missions: [],
           selectedBotId: null,
           activeView: 'bot',
+          dotsSettingsSection: null,
+          dotsTodayFocus: null,
           rightPanelMode: 'chats',
           runningBotIds: {},
           botActivityByBot: {},
@@ -3066,8 +3459,46 @@
         return data;
       }
 
+      // Serialize per conversation so simultaneous drop/paste cannot bypass the
+      // count or byte budget. A late upload belongs to its original draft.
+      queueAttachments(botId, fileList) {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (!files.length) return;
+        const changeCount = delta => this.setState(prev => {
+          const counts = { ...prev.uploadsByBot };
+          counts[botId] = (counts[botId] || 0) + delta;
+          if (counts[botId] <= 0) delete counts[botId];
+          return { ...prev, uploadsByBot: counts };
+        });
+        changeCount(files.length);
+        const isCurrent = () => !this.disposed && this.state.bots.some(b => b.id === botId && b.status !== 'archived');
+        const previous = this._attachmentQueues.get(botId) || Promise.resolve();
+        const queue = previous.then(async () => {
+          for (const file of files) {
+            try {
+              if (!isCurrent()) continue;
+              const staged = this.state.draftByBot[botId]?.attachments ?? [];
+              const prepared = await prepareDotsAttachment(file, staged, this.t);
+              if (!isCurrent()) continue;
+              const attachment = await this.uploadAttachment(prepared, botId);
+              if (!isCurrent()) continue;
+              const draft = this.state.draftByBot[botId] ?? {};
+              this.setBotDraft(botId, { ...draft, attachments: [...(draft.attachments || []), attachment] });
+            } catch (error) {
+              if (isCurrent()) this.showToast(tpl(this.t('composer.uploadFailed'), { msg: error.message }), 'error');
+            } finally {
+              changeCount(-1);
+            }
+          }
+        });
+        this._attachmentQueues.set(botId, queue);
+        return queue.finally(() => {
+          if (this._attachmentQueues.get(botId) === queue) this._attachmentQueues.delete(botId);
+        });
+      }
+
       async uploadAttachment(file, botId = this.state.selectedBotId) {
-        if (!file) throw new Error('No file selected');
+        if (!file) throw new Error(dotsText(this.t, 'Select a file', 'Выберите файл'));
         const targetBotId = String(botId ?? this.state.selectedBotId ?? '').trim() || undefined;
         const name = file.name || `attachment_${Date.now()}`;
         const mimeType = file.type || 'application/octet-stream';
@@ -3080,12 +3511,12 @@
               const idx = res.indexOf(',');
               resolve(idx >= 0 ? res.slice(idx + 1) : res);
             };
-            reader.onerror = () => reject(reader.error || new Error('File read error'));
+            reader.onerror = () => reject(reader.error || new Error(dotsText(this.t, 'Could not read the file', 'Не удалось прочитать файл')));
             reader.readAsDataURL(file);
           } else if (typeof file.arrayBuffer === 'function') {
             file.arrayBuffer().then(buf => resolve(bytesToBase64(new Uint8Array(buf)))).catch(reject);
           } else {
-            reject(new Error('File reader unavailable'));
+            reject(new Error(dotsText(this.t, 'File reader unavailable', 'Чтение файлов недоступно')));
           }
         });
         const endpoint = targetBotId
@@ -3103,21 +3534,16 @@
             dataBase64,
           },
         });
-        const rawAtt = data?.attachment ?? {
-          id: data?.id || `att_${Date.now()}`,
-          name,
-          mediaType: mimeType,
-          mimeType,
-          size,
-          url: data?.url || (data?.id ? `${API.ATTACHMENTS}?id=${encodeURIComponent(data.id)}` : null),
-          previewDataUrl: mimeType.startsWith('image/') ? `data:${mimeType};base64,${dataBase64}` : null,
-        };
-        const resolvedBotId = rawAtt.botId || targetBotId || null;
+        const rawAtt = data?.attachment ?? data;
+        if (!rawAtt?.id || (rawAtt.botId && rawAtt.botId !== targetBotId)) {
+          throw new Error(dotsText(this.t, 'Upload was not confirmed', 'Сервер не подтвердил загрузку'));
+        }
+        if (PHOTO_TYPES.includes(mimeType) && !PHOTO_TYPES.includes(attachmentType(rawAtt))) {
+          throw new Error(dotsText(this.t, 'Invalid photo format', 'Не удалось распознать формат фото'));
+        }
         return {
-          ...rawAtt,
-          ...(resolvedBotId ? { botId: resolvedBotId } : {}),
-          url: withAttachmentBotId(rawAtt.url || (rawAtt.id ? `${API.ATTACHMENTS}?id=${encodeURIComponent(rawAtt.id)}` : null), resolvedBotId),
-          previewDataUrl: withAttachmentBotId(rawAtt.previewDataUrl, resolvedBotId),
+          id: rawAtt.id, botId: targetBotId, name: rawAtt.name || name,
+          mediaType: attachmentType(rawAtt) || mimeType, sizeBytes: rawAtt.sizeBytes ?? size,
         };
       }
 
@@ -3162,6 +3588,14 @@
         this.setState((prev) => {
           const curGrp = prev.activeLanesByBot[botId];
           if (!curGrp || (targetGroupId && curGrp.groupId !== targetGroupId)) return prev;
+          if (data?.group?.groupId === targetGroupId && Array.isArray(data.group.lanes)) {
+            // The follow stream can move into synthesis while the cancellation
+            // receipt for an earlier lane is still in flight.
+            if (curGrp.synthesizing && data.group.status === 'running' && !data.group.synthesizing) return prev;
+            const patch = this._applyLaneGroupUpdate(prev, botId, data.group);
+            return patch ? { ...prev, activeLanesByBot: patch.activeLanesByBot,
+              ...(patch.syncRunning ? this._syncRunningSnapshot(prev, botId) : {}) } : prev;
+          }
           const remaining = curGrp.lanes.filter(l => l.id !== laneId);
           const nextMap = { ...prev.activeLanesByBot };
           const hasActive = remaining.some(l => this._isActiveLaneStatus(l?.status));
@@ -3180,6 +3614,12 @@
           return { ...prev, activeLanesByBot: nextMap };
         });
         return data;
+      }
+
+      setInterfaceLanguage(value) {
+        const interfaceLanguage = normalizeDotsLanguage(value);
+        writeStoredPref(DOTS_LANGUAGE_PREF, interfaceLanguage);
+        this.setState({ interfaceLanguage });
       }
 
       setPreviewAppearance(patch) {
@@ -3223,6 +3663,7 @@
           this.setState(prev => ({
             ...prev,
             routing: {
+              responsiveness: data.responsiveness ?? prev.routing.responsiveness,
               matrix: data.matrix ?? prev.routing.matrix,
               dailyCashUsd: typeof data.dailyCashUsd === 'number' ? data.dailyCashUsd : prev.routing.dailyCashUsd,
               routes: Array.isArray(data.routes) ? data.routes : prev.routing.routes,
@@ -3234,12 +3675,14 @@
 
       async switchRouting(body) {
         const data = await this.api(API.ROUTING, { method: 'POST', body });
-        if (data?.policy && body?.botId) {
+        if (!data?.policy || data?.ok !== true) throw new Error(dotsText(this.t,
+          'Model change was not confirmed. Open the list again.', 'Смена модели не подтверждена. Откройте список заново.'));
+        if (body?.botId) {
           const primaryRoute = data.policy.primary ? `${data.policy.primary.provider}/${data.policy.primary.model}` : undefined;
           this.setState(prev => ({
             ...prev,
             bots: prev.bots.map(b => b.id === body.botId
-              ? { ...b, billingPolicy: data.policy.billingPolicy, ...(primaryRoute ? { primaryRoute } : {}) }
+              ? { ...b, modelRouting: data.policy, billingPolicy: data.policy.billingPolicy, ...(primaryRoute ? { primaryRoute } : {}) }
               : b),
             botDetailsById: prev.botDetailsById[body.botId]
               ? {
@@ -3253,7 +3696,7 @@
           }));
         }
         this.showToast(this.t('toast.routeUpdated'), 'success');
-        void this.loadRouting();
+        void this.loadRouting().catch(() => {});
         return data;
       }
 
@@ -3282,12 +3725,30 @@
         return data;
       }
 
-      async saveSettings(draft) {
-        const data = await this.api(API.SETTINGS, {
-          method: 'POST',
-          body: { settings: draft, expectedRevision: this.state.settings?.revision },
-        });
-        const nextSettings = data?.settings ? { ...draft, ...data.settings } : draft;
+      async saveSettings(draft, originals) {
+        const base = this.state.settings;
+        const generation = this.generation;
+        const save = current => {
+          const settings = dotsSettingsPatch(draft, base, current, originals, this.t);
+          return this.api(API.SETTINGS, {
+            method: 'POST', body: { settings, expectedRevision: current.revision },
+          });
+        };
+        // Pausing the fleet and recording spend also advance the revision.
+        // Refresh on a server conflict and retry once, still using CAS.
+        let data;
+        try {
+          data = await save(base);
+        } catch (error) {
+          if (error.status !== 409 || error.code !== 'proactive_bots/conflict' ||
+              this.disposed || generation !== this.generation) throw error;
+          const fresh = await this.api(API.SETTINGS);
+          if (!Number.isSafeInteger(fresh?.settings?.revision) || this.disposed || generation !== this.generation) throw error;
+          this.applyFrame({ type: 'settings.updated', payload: fresh });
+          data = await save(this.state.settings);
+        }
+        if (this.disposed || generation !== this.generation) return this.state.settings;
+        const nextSettings = dotsMergeSettings(this.state.settings, data?.settings ?? draft);
         this.setState(prev => ({
           ...prev,
           settings: nextSettings,
@@ -3382,10 +3843,65 @@
         }
       }
 
+      _watchCall(attempt) {
+        const view = globalThis.window, doc = globalThis.document;
+        const visibility = () => doc?.hidden ? 'hidden' : 'visible';
+        const initial = visibility();
+        const current = () => !this.disposed && this.callAttempt === attempt;
+        let timer, pending, seq = 0;
+        const schedule = () => {
+          clearTimeout(timer);
+          timer = setTimeout(beat, doc?.hidden ? 300_000 : 60_000);
+          timer?.unref?.();
+        };
+        const beat = async () => {
+          const callId = this.state.call.callId;
+          if (!current() || !callId) return;
+          schedule();
+          pending?.abort();
+          pending = new AbortController();
+          try {
+            const result = await this.api(API.CALL_CONTROL, {
+              method:'POST', signal:pending.signal,
+              body:{ callId, action:'client_alive', visibility:visibility(), seq:++seq },
+            });
+            if (!result?.ended) return;
+          } catch (error) {
+            // A network outage is transient. A definitive missing session
+            // means the tab slept through the server's call.ending event.
+            if (error?.code !== 'proactive_bots/not_found') return;
+          }
+          if (current()) this.applyFrame({ type:'call.ended', payload:{ callId } });
+        };
+        const leave = () => { if (current()) void this.endCall(); };
+        view?.addEventListener?.('pagehide', leave);
+        const watch = {
+          initial,
+          started: call => {
+            // Either the event or the HTTP response can arrive first or alone.
+            watch.callId = call.callId;
+            if (timer != null || !call.clientLease || !current()) return;
+            doc?.addEventListener?.('visibilitychange', beat);
+            schedule();
+            if (initial !== visibility()) queueMicrotask(beat);
+          },
+          stop: () => {
+            clearTimeout(timer);
+            pending?.abort();
+            view?.removeEventListener?.('pagehide', leave);
+            doc?.removeEventListener?.('visibilitychange', beat);
+            this._callWatch = null;
+          },
+        };
+        this._callWatch = watch;
+        return watch;
+      }
+
       async startCall(botId = PRIME_BOT_ID, opts = {}) {
-        if (this.state.call.active) return null;
+        if (this.disposed || this.state.call.active) return null;
         const attempt = globalThis.crypto?.randomUUID?.() ?? `start_${Date.now()}_${Math.random()}`;
         this.callAttempt = attempt;
+        const watch = this._watchCall(attempt);
         const bot = this.state.bots.find(b => b.id === botId);
         const botDetail = this.state.botDetailsById[botId]?.manifest ?? null;
         const botName = opts.botName ?? bot?.name ?? (botId === PRIME_BOT_ID ? 'Prime' : botId);
@@ -3423,7 +3939,7 @@
             botId,
             botName,
             botEmoji,
-            state: 'connecting',
+            state: 'connecting', language,
             mappedVoice:false, actualVoice:null, ttsFallbackFrom:null, ttsUnavailable:false,
             startedAtMs: Date.now(),
             ttsEngineId,
@@ -3442,6 +3958,7 @@
             body: {
               botId,
               requestId: attempt,
+              clientLease: watch.initial,
               ...(opts.ttsEngineId ? { ttsEngineId: opts.ttsEngineId } : {}),
               ...(fastBrain ? { fastBrain: typeof fastBrain === 'string' ? parseRouteString(fastBrain) : fastBrain } : {}),
               ...(deepBrain ? { deepBrain: typeof deepBrain === 'string' ? parseRouteString(deepBrain) : deepBrain } : {}),
@@ -3453,9 +3970,10 @@
           const callId = data?.callId ?? callObj?.callId;
           if (typeof callId !== 'string' || !callId) throw new Error(this.t('call.startFailed'));
           if (this.callAttempt !== attempt || !this.state.call.active) {
-            await this.api(API.CALL_CONTROL, { method: 'POST', body: { callId, action: 'hangup' } }).catch(() => {});
+            if (watch.callId !== callId) await this._hangup(callId);
             return null;
           }
+          watch.started(callObj);
           this.setState(prev => ({
             ...prev,
             call: {
@@ -3463,6 +3981,8 @@
               callId,
               state: normalizeCallState(data?.state ?? callObj?.state, 'listening'),
               ttsUnavailable: Boolean(callObj?.ttsUnavailable),
+              language: callObj?.language ?? prev.call.language,
+              actualVoice: callObj?.tts?.voice ?? prev.call.actualVoice,
               sttModelId: callObj?.sttModelId ?? prev.call.sttModelId,
               ttsEngineId: callObj?.tts?.engineId ?? prev.call.ttsEngineId,
               ttsActualEngineId: callObj?.tts?.lastActual?.actualEngineId ?? callObj?.tts?.engineId ?? prev.call.ttsEngineId,
@@ -3476,6 +3996,7 @@
           // The event may have arrived even though the HTTP response was lost.
           if (this.state.call.callId) return { callId: this.state.call.callId };
           this.callAttempt = null;
+          watch.stop();
           this.setState(prev => ({ ...prev, call: { ...prev.call, active: false, state: 'idle',
             startedAtMs: null, callId: null, error: err.message } }));
           this.showToast(tpl(this.t('toast.error'), { msg: err.message }), 'error');
@@ -3483,10 +4004,10 @@
         }
       }
 
-      async sendCallAudioChunk({ turnId, seq, isPartial, audioBase64, text, language } = {}) {
+      async sendCallAudioChunk({ turnId, seq, isPartial, audioBase64, text, language, pushToTalk = false } = {}) {
         const callId = this.state.call.callId;
         if (!callId) return null;
-        return this.api(API.CALL_AUDIO_CHUNK, {
+        const result = await this.api(API.CALL_AUDIO_CHUNK, {
           method: 'POST',
           body: {
             callId,
@@ -3494,10 +4015,17 @@
             seq: Number(seq) || 0,
             isPartial: Boolean(isPartial),
             ...(audioBase64 ? { audioBase64 } : {}),
+            ...(audioBase64 && pushToTalk ? { pushToTalk: true } : {}),
             ...(text ? { text } : {}),
-            language: language ?? detectLocaleLang(this.t),
+            // The server tracks the spoken language from the initial call
+            // and later turns. Changing the UI locale must not reset STT.
+            ...(language ? { language } : {}),
           },
         });
+        if (result?.ended === true && result.reason === 'voice_hangup' && this.state.call.callId === callId) {
+          this.applyFrame({ type: 'call.ended', payload: { callId } });
+        }
+        return result;
       }
 
       async sendCallText(rawText) {
@@ -3526,20 +4054,54 @@
         }
       }
 
+      async _setCapture(action, extra) {
+        const call = this.state.call;
+        if (!call.active || !call.callId || call.voiceInChat || call.changingChannel) return null;
+        const field = action === 'mute' ? 'muted' : 'onHold';
+        const wire = action === 'mute' ? 'muted' : 'held';
+        const key = action + 'Control';
+        const prior = call[key];
+        const target = Boolean(extra[wire] ?? extra[field] ??
+          !(prior?.phase === 'pending' ? prior.target : call[field]));
+        const seq = (prior?.seq ?? 0) + 1;
+        const controller = new AbortController();
+        this._inputRequests ??= {};
+        this._inputRequests[action]?.abort();
+        this._inputRequests[action] = controller;
+        const pending = { target, seq, phase:'pending' };
+        // Stay closed on both edges, including any network error or timeout.
+        // The other control has its own independent gate and request.
+        this.setState(prev => ({ ...prev, call:{ ...prev.call, [field]:true,
+          [key]:pending, pttActive:false } }));
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        timer?.unref?.();
+        const cancelled = new Promise(resolve => {
+          controller.signal.addEventListener('abort', () => resolve(null), { once:true });
+        });
+        const result = await Promise.race([cancelled, this.api(API.CALL_CONTROL, {
+          method:'POST', signal:controller.signal,
+          body:{ callId:call.callId, action, [wire]:target, inputSeq:seq },
+        }).catch(() => null)]);
+        clearTimeout(timer);
+        if (this._inputRequests?.[action] === controller) delete this._inputRequests[action];
+        if (this.state.call.callId !== call.callId || this.state.call[key] !== pending) return null;
+        const confirmed = result?.ok === true && !result.stale && result[wire] === target &&
+          (result.inputSeq == null || result.inputSeq === seq);
+        const latest = Number.isSafeInteger(result?.inputSeq) ? Math.max(seq, result.inputSeq) : seq;
+        this.setState(prev => ({ ...prev, call:{ ...prev.call,
+          [field]:confirmed ? target : true,
+          [key]:{ target, seq:latest, phase:confirmed ? 'confirmed' : 'failed' },
+          ...(confirmed && !target && ['muted', 'hold'].includes(prev.call.state) ? { state:'listening' } : {}),
+        } }));
+        return confirmed ? result : null;
+      }
+
       async sendCallControl(action, extra = {}) {
+        if (action === 'mute' || action === 'hold') return this._setCapture(action, extra);
         const callId = this.state.call.callId;
         const wireExtra = { ...extra };
         // Optimistic local state update for zero-lag UX
-        if (action === 'mute') {
-          const muted = extra.muted !== undefined ? Boolean(extra.muted) : !this.state.call.muted;
-          wireExtra.muted = muted;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, muted, state: muted ? 'muted' : 'listening' } }));
-        } else if (action === 'hold') {
-          const onHold = extra.held !== undefined ? Boolean(extra.held) : (extra.onHold !== undefined ? Boolean(extra.onHold) : !this.state.call.onHold);
-          wireExtra.held = onHold;
-          wireExtra.onHold = onHold;
-          this.setState(prev => ({ ...prev, call: { ...prev.call, onHold, state: onHold ? 'hold' : 'listening' } }));
-        } else if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
+        if (action === 'switch_voice' && (extra.engineId || extra.ttsEngineId)) {
           const engineId = extra.engineId ?? extra.ttsEngineId;
           wireExtra.engineId = engineId;
           wireExtra.ttsEngineId = engineId;
@@ -3572,6 +4134,7 @@
           }));
         }
 
+        this._lastCallControlError = null;
         if (!callId) return null;
         try {
           const result = await this.api(API.CALL_CONTROL, {
@@ -3584,16 +4147,35 @@
             if (engineId) this.setState(prev => ({ ...prev, call: { ...prev.call, ttsEngineId: engineId } }));
           }
           return result;
-        } catch {
+        } catch (err) {
+          this._lastCallControlError = {
+            action,
+            callId,
+            status: err?.status ?? null,
+            code: err?.code || (typeof err?.message === 'string' ? err.message : '') || null,
+            message: err?.message || '',
+          };
           if (action === 'switch_voice' && this.state.call.callId === callId) this.showToast(this.t('call.voiceUnchanged'), 'error');
           return null;
         }
       }
 
+      async _hangup(callId) {
+        // Use the host connection even on pagehide. A host that cannot keep
+        // the request alive across unload is covered by the server deadline.
+        try {
+          const response = await this.fetchImpl(API.CALL_CONTROL, {
+            method:'POST', keepalive:true, headers:{ 'content-type':'application/json' },
+            body:JSON.stringify({ callId, action:'hangup' }),
+          });
+          await response.body?.cancel?.();
+        } catch {}
+      }
+
       async endCall() {
         const callId = this.state.call.callId;
         this.callAttempt = null;
-        const done = callId ? this.sendCallControl('hangup').catch(() => null) : null;
+        const done = callId ? this._hangup(callId) : null;
         this.applyFrame({ id: 0, type: 'call.ended', payload: { callId } });
         if (done) await done;
       }
@@ -3603,10 +4185,53 @@
       }
 
       setCallLevels(micLevel, botLevel) {
+        if (this.disposed) return;
+        const mic = Number(micLevel) || 0;
+        const bot = Number(botLevel) || 0;
+        if (this._callLevels.micLevel === mic && this._callLevels.botLevel === bot) return;
+        this._callLevels = { micLevel: mic, botLevel: bot };
+        for (const fn of [...this.callLevelListeners]) {
+          try { fn(this._callLevels); } catch {}
+        }
+      }
+
+      syncDiveState(data) {
+        if (!data || this.disposed) return;
+        this.setState((prev) => {
+          const cur = prev.dive ?? {};
+          return {
+            ...prev,
+            dive: {
+              ...cur,
+              ...(typeof data.supported === 'boolean' ? { supported: data.supported } : {}),
+              ...(data.capabilities !== undefined ? { capabilities: data.capabilities } : {}),
+              ...(Object.hasOwn(data, 'session') ? { session: data.session } : {}),
+              ...(Object.hasOwn(data, 'overlay') && data.overlay ? { overlay: { ...(cur.overlay ?? {}), ...data.overlay } } : {}),
+              ...(Object.hasOwn(data, 'autonomous') ? { autonomous: data.autonomous } : {}),
+            },
+          };
+        });
+      }
+
+      setDiveOverlayOpen(open) {
         this.setState(prev => ({
           ...prev,
-          call: { ...prev.call, micLevel, botLevel },
+          dive: { ...(prev.dive ?? {}), overlayOpen: Boolean(open) },
         }));
+      }
+
+      async loadDiveState() {
+        const endpoint = API.DIVE || '/api/proactive-bots/dive';
+        const data = await this.api(endpoint);
+        if (data && !this.disposed) this.syncDiveState(data);
+        return data;
+      }
+
+      async postDive(body) {
+        const endpoint = API.DIVE || '/api/proactive-bots/dive';
+        const data = await this.api(endpoint, { method: 'POST', body });
+        if (data && !this.disposed) this.syncDiveState(data);
+        return data;
       }
     }
 

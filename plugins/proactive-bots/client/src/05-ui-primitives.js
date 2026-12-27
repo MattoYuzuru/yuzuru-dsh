@@ -18,7 +18,7 @@
           if (ev.key === 'Escape') {
             ev.preventDefault?.();
             ev.stopPropagation?.();
-            onCloseRef.current?.();
+            onCloseRef.current?.(ev);
           }
         };
         document.addEventListener('pointerdown', onPointerOutside, true);
@@ -36,25 +36,13 @@
       return h('svg', {
         width: size,
         height: size,
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.6,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
+        viewBox: '0 0 64 64',
         className,
         'aria-hidden': 'true',
+        focusable: 'false',
       },
-        h('path', { d: 'M6.5 7.5L12 5l6 4-2.5 7.5-7.5 1.5-2.5-6.5z', opacity: 0.55 }),
-        h('path', { d: 'M12 5l-1 7 4.5 4.5M6.5 7.5L11 12l7-3', opacity: 0.45 }),
-        h('circle', { cx: 12, cy: 5, r: 2.1, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 6.5, cy: 7.5, r: 1.6, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 18, cy: 9, r: 1.75, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 11, cy: 12, r: 2.2, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 5.5, cy: 14, r: 1.4, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 15.5, cy: 16.5, r: 1.8, fill: 'currentColor', stroke: 'none' }),
-        h('circle', { cx: 8, cy: 18, r: 1.5, fill: 'currentColor', stroke: 'none' }),
-      );
+        // Optical-size cut of the whale for monochrome DSH surfaces. Keep in sync with icon.svg.
+        h('path', { fill: 'currentColor', fillRule: 'evenodd', d: 'M3 20 Q9 20 14 24 Q16 17 22 12 Q26 16 26 22 C30 16 35 12 42 12 C54 12 62 21 62 34 C62 47 52 54 37 54 C17 54 3 41 3 20 Z M31 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z M45 33 a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z' }));
     }
 
     function SmallIcon({ kind, size = 14 }) {
@@ -184,13 +172,15 @@
       }, h('span', { className: 'dots-switch-knob' }));
     }
 
-    function Segmented({ value, options, onChange }) {
-      return h('div', { className: 'dots-seg', role: 'tablist' },
+    function Segmented({ value, options, onChange, label, radio = false }) {
+      return h('div', { className: 'dots-seg', role: radio ? 'radiogroup' : 'tablist', 'aria-label': label,
+        onKeyDown: radio ? e => dotsMoveBetweenButtons(e, 'button', true) : undefined },
         ...options.map(opt => h('button', {
           key: opt.value,
+          title: opt.title,
           type: 'button',
-          role: 'tab',
-          'aria-selected': value === opt.value,
+          ...(radio ? { role: 'radio', 'aria-checked': value === opt.value, tabIndex: value === opt.value ? 0 : -1 }
+            : { role: 'tab', 'aria-selected': value === opt.value }),
           className: 'dots-seg-btn',
           'data-active': value === opt.value ? 'true' : 'false',
           onClick: () => onChange?.(opt.value),
@@ -223,9 +213,14 @@
 
     function DshVisualBlock({ block, depth = 0, store = null, t = null, botId = null }) {
       if (!block || typeof block !== 'object' || depth > 5) return null;
-      const tone = block.tone ? ` tone-${block.tone}` : '';
+      const tone = /^[a-z-]+$/.test(block.tone || '') ? ` tone-${block.tone}` : '';
 
       switch (block.type) {
+        case 'vault_request':
+          return typeof DotsTrustVaultCard === 'function' && botId && store &&
+              typeof block.requestId === 'string' && /^vlt_[0-9a-hjkmnp-tv-z]{26}$/.test(block.requestId)
+            ? h(DotsTrustVaultCard, { block: { type: 'vault_request', requestId: block.requestId }, store, t, botId })
+            : h('div', { className: 'dots-hint' }, dotsText(t, 'Request unavailable', 'Запрос недоступен'));
         case 'auth_prompt':
           return typeof AuthPromptVisualBlock === 'function'
             ? h(AuthPromptVisualBlock, { block, store, t, botId })
@@ -333,24 +328,35 @@
       );
     }
 
-    function MarkdownCodeBlock({ lang, code }) {
-      const [copied, setCopied] = useState(false);
-      const copyCode = () => {
+    function MarkdownCodeBlock({ lang, code, t }) {
+      const [copyState, setCopyState] = useState('idle');
+      const timer = useRef(null);
+      useEffect(() => () => clearTimeout(timer.current), []);
+      const copyCode = async () => {
         try {
-          navigator?.clipboard?.writeText?.(code);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
-        } catch {}
+          await navigator.clipboard.writeText(code);
+          setCopyState('copied');
+        } catch {
+          setCopyState('failed');
+        }
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopyState('idle'), 1800);
       };
       return h('div', { className: 'dots-md-codewrap' },
         h('div', { className: 'dots-md-codehead' },
-          h('span', { className: 'dots-md-codelang' }, lang || 'code'),
-          h('button', {
-            type: 'button',
-            className: 'dots-md-copybtn',
-            onClick: copyCode,
-          }, copied ? '✓' : 'Copy')),
+          h('span', { className: 'dots-md-codelang' }, lang || dotsText(t, 'Code', 'Код')),
+          h('button', { type: 'button', className: 'dots-md-copybtn', 'aria-live': 'polite', onClick: copyCode },
+            copyState === 'copied' ? dotsText(t, 'Copied', 'Скопировано')
+              : (copyState === 'failed' ? dotsText(t, 'Copy failed', 'Не удалось скопировать') : dotsText(t, 'Copy', 'Скопировать')))),
         h('pre', { className: 'dots-md-pre' }, h('code', null, code)));
+    }
+
+    // Settings, saved instructions and notes are pure Markdown. They never
+    // activate model-only cards, embedded actions or authentication prompts.
+    function SettingsMarkdown({ text, t, inline = false }) {
+      if (!text) return null;
+      if (inline) return h('span', { className: 'dots-settings-markdown' }, renderSafeInlineMarkdown(text));
+      return h('div', { className: 'dots-settings-markdown' }, renderMarkdownBlockTree(text, 'setting', t));
     }
 
     /**
@@ -358,7 +364,7 @@
      * Supports GFM tables with alignment, fenced code blocks with copy, headings,
      * blockquotes, horizontal rules, unordered/ordered/task lists, and inline styles/links.
      */
-    function renderMarkdownBlockTree(markdown, keyPrefix = 'md') {
+    function renderMarkdownBlockTree(markdown, keyPrefix = 'md', t = null) {
       const raw = String(markdown ?? '').replace(/\r\n?/g, '\n');
       if (!raw.trim()) return null;
 
@@ -376,16 +382,17 @@
         }
 
         // Fenced code block (```lang ... ```)
-        if (trimmed.startsWith('```')) {
-          const lang = trimmed.slice(3).trim().split(/\s+/)[0] || '';
+        const fence = markdownFence(trimmed);
+        if (fence) {
+          const lang = fence[2].trim().split(/\s+/)[0] || '';
           const codeLines = [];
           i += 1;
-          while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          while (i < lines.length && !closesMarkdownFence(lines[i], fence[1])) {
             codeLines.push(lines[i]);
             i += 1;
           }
           if (i < lines.length) i += 1;
-          blocks.push(h(MarkdownCodeBlock, { key: `${keyPrefix}-code-${blockIdx++}`, lang, code: codeLines.join('\n') }));
+          blocks.push(h(MarkdownCodeBlock, { key: `${keyPrefix}-code-${blockIdx++}`, lang, t, code: codeLines.join('\n') }));
           continue;
         }
 
@@ -407,7 +414,12 @@
             bodyRows.push(splitMdTableRow(lines[i]));
             i += 1;
           }
-          const colCount = Math.max(headerCells.length, ...bodyRows.map(r => r.length));
+          const colCount = headerCells.length;
+          if (colCount !== aligns.length || colCount * (bodyRows.length + 1) > 5000) {
+            blocks.push(h('pre', { key: keyPrefix + '-raw-' + curIdx, className: 'dots-md-pre' },
+              lines.slice(i - bodyRows.length - 2, i).join('\n')));
+            continue;
+          }
           blocks.push(
             h('div', { key: `${keyPrefix}-tbl-${curIdx}`, className: 'dots-md-table-wrap' },
               h('table', { className: 'dots-md-table' },
@@ -445,13 +457,13 @@
           continue;
         }
 
-        // Headings (`#`..`####`)
-        const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+        // Headings (`#`..`######`)
+        const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
         if (headingMatch) {
           const lvl = headingMatch[1].length;
           const cls = lvl <= 2 ? 'dots-md-h2' : 'dots-md-h3';
           blocks.push(
-            h('div', { key: `${keyPrefix}-h-${blockIdx++}`, className: cls },
+            h('div', { key: `${keyPrefix}-h-${blockIdx++}`, className: cls, role: 'heading', 'aria-level': lvl },
               renderSafeInlineMarkdown(headingMatch[2].trim(), `${keyPrefix}-hi-${blockIdx}`)),
           );
           i += 1;
@@ -491,7 +503,7 @@
               renderSafeInlineMarkdown(rawItem, `${keyPrefix}-ol-${curIdx}-${items.length}`)));
             i += 1;
           }
-          blocks.push(h('ol', { key: `${keyPrefix}-ol-${curIdx}`, className: 'dots-md-list' }, ...items));
+          blocks.push(h('ol', { key: `${keyPrefix}-ol-${curIdx}`, className: 'dots-md-list', start: Number.parseInt(trimmed, 10) }, ...items));
           continue;
         }
 
@@ -501,11 +513,11 @@
         while (
           i < lines.length
           && lines[i].trim()
-          && !lines[i].trim().startsWith('```')
+          && !markdownFence(lines[i])
           && !lines[i].trim().startsWith('>')
           && !/^(?:---+|\*\*\*+|___+)$/.test(lines[i].trim())
           && !isMdTableStart(lines, i)
-          && !/^(#{1,4})\s+/.test(lines[i].trim())
+          && !/^(#{1,6})\s+/.test(lines[i].trim())
           && !/^[-*•]\s+/.test(lines[i].trim())
           && !/^\d+[.)]\s+/.test(lines[i].trim())
         ) {
@@ -529,7 +541,12 @@
           if (seg.kind === 'visual') {
             return h(DshVisualRenderer, { key: idx, spec: seg.spec, store, t, botId });
           }
-          return h(Fragment, { key: idx }, renderMarkdownBlockTree(seg.text, `seg-${idx}`));
+          return h(Fragment, { key: idx }, renderMarkdownBlockTree(seg.text, `seg-${idx}`, t));
         }),
       );
     }
+
+    // Reuse existing Markdown on incremental arrivals as well. Controls inside
+    // visual blocks subscribe to their own state independently of the text.
+    const ChatAnswer = React.memo?.(RichMarkdownWithVisuals) ?? RichMarkdownWithVisuals;
+    const ChatQuestion = React.memo?.(SettingsMarkdown) ?? SettingsMarkdown;

@@ -122,7 +122,7 @@ function createMockHostCtx() {
   };
 }
 
-test('Full Runtime Bootstrap + All 21 Prime Tools + Privilege Non-Escalation Invariants', async () => {
+test('Full Runtime Bootstrap + All 23 Prime Tools + Privilege Non-Escalation Invariants', async () => {
   const ctx = createMockHostCtx();
   ctx.llm = {
     async prepareCall(config) {
@@ -137,8 +137,10 @@ test('Full Runtime Bootstrap + All 21 Prime Tools + Privilege Non-Escalation Inv
   const runtime = await createProactiveBotsRuntime(ctx, {});
 
   try {
-    // All 21 Prime tools registered on ctx.tools!
-    assert.equal(PRIME_TOOL_NAMES.length, 21);
+    // All 23 Prime tools registered on ctx.tools!
+    assert.equal(PRIME_TOOL_NAMES.length, 23);
+    assert.ok(PRIME_TOOL_NAMES.includes('bot_browser'));
+    assert.ok(PRIME_TOOL_NAMES.includes('bot_access'));
     assert.equal(ctx.registeredTools.size, PRIME_TOOL_NAMES.length);
     for (const toolName of PRIME_TOOL_NAMES) {
       assert.ok(ctx.registeredTools.has(toolName), `Missing tool: ${toolName}`);
@@ -336,7 +338,7 @@ test('KV-Cache-Safe Prompt Section (0 tokens when Prime tools absent) + Slash Co
     const tplRes = await templatesRoute.fetch(new Request('http://dsh.internal/api/proactive-bots/templates', { method: 'GET' }));
     const tplJson = await tplRes.json();
     assert.equal(tplJson.ok, true);
-    assert.equal(tplJson.templates.length, 6);
+    assert.equal(tplJson.templates.length, 10);
 
     const botsRoute = ctx.registeredRoutes.get('/api/proactive-bots/bots');
     const botsRes = await botsRoute.fetch(new Request('http://dsh.internal/api/proactive-bots/bots', { method: 'GET' }));
@@ -692,6 +694,7 @@ test('ProactiveJobsAnchor uses Cordis setup(agentCtx.inject([jobs])) and gracefu
 test('Self-Awareness, Live Self-Configure, Self-Repair, Legacy Prime Upgrade & Durable Chat/Calls APIs', async () => {
   const ctx = createMockHostCtx();
   const spawnedPrompts = [];
+  ctx.localVoice = { status: async () => ({ settings: { sttModelId: 'fixture-stt' } }) };
   ctx.subagents = {
     async startActivation(spec) {
       spawnedPrompts.push(spec);
@@ -720,7 +723,7 @@ test('Self-Awareness, Live Self-Configure, Self-Repair, Legacy Prime Upgrade & D
     const statusRes = await runtime.primeHandlers.bot_runtime_status({ botId: PRIME_BOT_ID });
     assert.equal(statusRes.botId, PRIME_BOT_ID);
     assert.ok(statusRes.chatModel);
-    assert.ok(statusRes.stt?.modelId);
+    assert.equal(statusRes.stt?.modelId, 'fixture-stt');
     assert.ok(statusRes.tts?.configuredEngineId);
     assert.ok(Array.isArray(statusRes.mcp?.connectedServers));
 
@@ -808,12 +811,12 @@ test('Dot Two-Beat Chat Mode (direct + ack->typing->deep + abort_run) & Plugin-A
   let fastCallIdx = 0;
   ctx.llm = {
     async prepareCall(config) {
-      fastCallIdx += 1;
-      const idx = fastCallIdx;
+      // prepareCall also negotiates limits for the worker. Only consuming
+      // the fast stream represents a second generation.
       return {
         config,
         async *stream() {
-          if (idx === 1) {
+          if (++fastCallIdx === 1) {
             yield { type: 'text-delta', text: '{"mode":"direct"}\nПривет! Всё отлично, чем помочь?' };
           } else {
             yield { type: 'text-delta', text: '{"mode":"ack_then_deep","status":"Проверяю Telegram…"}\nСекунду, сейчас загляну в Telegram и вернусь с таблицей.' };
@@ -861,6 +864,8 @@ test('Dot Two-Beat Chat Mode (direct + ack->typing->deep + abort_run) & Plugin-A
     const ackMsg = chat.messages.find(m => m.metadata?.beat === 'ack');
     const deepMsg = chat.messages.find(m => m.metadata?.beat === 'deep');
     assert.ok(ackMsg && ackMsg.text.includes('Секунду'), 'Beat 1 ack message persisted');
+    assert.equal(ackMsg.metadata.route, 'local');
+    assert.equal(fastCallIdx, 1, 'Telegram handoff only needs the worker, no second reflex bill');
     assert.ok(deepMsg && deepMsg.text.includes('| Контакт | Статус |'), 'Beat 2 deep table persisted');
     assert.doesNotMatch(deepMsg.text, /Проверю Telegram прямо сейчас/, 'Pre-tool narration block must be stripped');
     assert.ok(activityEvents.some(e => e.phase === 'typing' && e.label === 'Проверяю Telegram…' && Number.isFinite(e.startedAtMs)));
