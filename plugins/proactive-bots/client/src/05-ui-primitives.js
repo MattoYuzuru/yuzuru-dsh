@@ -544,3 +544,8 @@
         }),
       );
     }
+
+    // Reuse existing Markdown on incremental arrivals as well. Controls inside
+    // visual blocks subscribe to their own state independently of the text.
+    const ChatAnswer = React.memo?.(RichMarkdownWithVisuals) ?? RichMarkdownWithVisuals;
+    const ChatQuestion = React.memo?.(SettingsMarkdown) ?? SettingsMarkdown;

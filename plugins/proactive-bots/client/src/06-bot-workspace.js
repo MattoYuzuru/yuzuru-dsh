@@ -137,10 +137,9 @@
       );
     }
 
-    function dayBucketLabel(iso, t, zone, now = Date.now()) {
+    function dayBucketLabel(iso, t, zone, now = Date.now(), today = dotsCivilMinute(now, zone).slice(0, 10)) {
       const key = dotsCivilMinute(iso, zone).slice(0, 10);
       if (!key) return t('panel.activityEarlier');
-      const today = dotsCivilMinute(now, zone).slice(0, 10);
       if (key === today) return t('panel.activityToday');
       // Subtract a calendar day. Subtracting 24h from the current instant
       // can land on the wrong date during a daylight-saving transition.
@@ -529,7 +528,8 @@
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
-      const tryGuide = className => !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle'
+      const guideAvailable = !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle';
+      const tryGuide = className => guideAvailable
         ? h('button', {
             type: 'button', className: className + ' dots-open-try',
             onClick: () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); },
@@ -843,14 +843,15 @@
       };
 
       // Chronological timeline (oldest top -> newest bottom!), deduplicating deliveries already linked to chat messages
+      const chatRows = snap.chatMessagesByBot[bot.id];
       const messagesById = useMemo(() => {
         const map = new Map();
-        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        const msgs = chatRows ?? [];
         for (const m of msgs) {
           if (m?.id) map.set(m.id, m);
         }
         return map;
-      }, [snap.chatMessagesByBot, bot.id]);
+      }, [chatRows, bot.id]);
       const submittedSurfaces = useMemo(() => {
         const map = new Map();
         for (const msg of messagesById.values()) {
@@ -878,7 +879,7 @@
       );
 
       const timelineItems = useMemo(() => {
-        const msgs = snap.chatMessagesByBot[bot.id] ?? [];
+        const msgs = chatRows ?? [];
         const linkedEnvelopeIds = new Set(msgs.map(m => m.envelopeId).filter(Boolean));
         const deliveries = (snap.deliveries ?? []).filter(d => d.botId === bot.id && !linkedEnvelopeIds.has(d.id));
         const merged = [
@@ -886,7 +887,7 @@
           ...deliveries.map(d => ({ kind: 'delivery', id: d.id, ts: d.createdAt, data: d })),
         ];
         return merged.sort((a, b) => String(a.ts ?? '').localeCompare(String(b.ts ?? '')));
-      }, [snap.chatMessagesByBot, snap.deliveries, bot.id]);
+      }, [chatRows, snap.deliveries, bot.id]);
 
       const updateSelectionReply = () => {
         if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
@@ -1080,8 +1081,161 @@
 
       const canSend = Boolean((promptText.trim() || stagedAttachments.length > 0) && uploadingCount === 0 && dictState.phase === 'idle');
 
-      // Group timeline with subtle day dividers
-      let lastDayKey = '';
+      // Composer input, dictation and worker heartbeats don't change the transcript.
+      // Keep mounted controls and their drafts live while reusing unchanged elements.
+      const zone = snap.settings?.defaultTimezone;
+      const todayKey = dotsCivilMinute(Date.now(), zone).slice(0, 10);
+      const renderedHistory = useMemo(() => {
+        let lastDayKey = '';
+        return timelineItems.map(item => {
+          const dayLabel = dayBucketLabel(item.ts, t, zone, Date.now(), todayKey);
+          const showDay = dayLabel && dayLabel !== lastDayKey;
+          if (showDay) lastDayKey = dayLabel;
+
+          let bodyEl = null;
+          if (item.kind === 'chat' && item.data.metadata?.factory) {
+            bodyEl = h('div', { className:'dots-msg-row is-left', 'data-message-id':item.data.id },
+              h('div', { className:'dots-msg-bubble is-bot' }, h(FactoryProposal, {message:item.data,store,t})));
+          } else if (item.kind === 'call_summary') {
+            const m = item.data;
+            const meta = m.callMeta ?? {};
+            const dur = formatDurationSec(meta.durationSec ?? 0);
+            bodyEl = h('div', { className: 'dots-msg-row is-right' },
+              h('div', { className: 'dots-call-summary-wrap' },
+              h('button', {
+                type: 'button',
+                className: 'dots-call-summary-card',
+                onClick: () => void store.openCallDetail(m.callId || meta.callId),
+              },
+                h('div', { className: 'dots-call-summary-head' },
+                  h('span', { className: 'dots-call-summary-meta' },
+                    h(SmallIcon, { kind: 'phone', size: 13 }),
+                    h('span', null, `${dur} · ${t('panel.callLabel')}`)),
+                  h(SmallIcon, { kind: 'chevron-right', size: 13 })),
+                h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)),
+              typeof DotsVoiceFollowup === 'function' && h(DotsVoiceFollowup, {
+                store, t, message: m, onDraft: text => {
+                  if (activeBotIdRef.current !== bot.id) return;
+                  setPromptText(prev => prev.trim() ? prev + '\n' + text : text);
+                  inputRef.current?.focus?.();
+                },
+              })));
+          } else if (item.kind === 'chat') {
+            const m = item.data;
+            const isUser = m.role === 'user';
+            const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
+            const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
+              !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
+              m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
+            const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
+            const storedReply = normalizeStoredReplyTo(m);
+            const canReply = !m.optimistic
+              && Boolean(m.id)
+              && (m.role === 'user' || m.role === 'assistant')
+              && String(m.text ?? '').trim().length > 0;
+            const canPin = isPinnableChatMessage(m);
+            const isPinned = Boolean(canPin && pinnedMessageId && pinnedMessageId === m.id);
+            const isHighlighted = Boolean(m.id && highlightedMsgId === m.id);
+            const pinBtnLabel = isPinned
+              ? t('pin.unpinMessage')
+              : (pinnedMessageId ? t('pin.replaceMessage') : t('pin.pinMessage'));
+            const replyActionEl = (canReply || canPin)
+              ? h('div', { className: 'dots-msg-actions' },
+                  canReply
+                    ? h('button', {
+                        type: 'button',
+                        className: 'dots-msg-reply-btn',
+                        title: t('reply.action'),
+                        'aria-label': t('reply.action'),
+                        onClick: () => {
+                          store.setReplyTarget?.(bot.id, {
+                            messageId: m.id,
+                            role: m.role,
+                            quote: buildFullMessageReplyQuote(m.text, REPLY_QUOTE_MAX_UNITS),
+                            isSelection: false,
+                          });
+                          setSelectionReply(null);
+                          setTimeout(() => inputRef.current?.focus?.(), 0);
+                        },
+                      }, h(SmallIcon, { kind: 'reply', size: 14 }))
+                    : null,
+                  canPin
+                    ? h('button', {
+                        type: 'button',
+                        className: `dots-msg-pin-btn${isPinned ? ' is-pinned' : ''}`,
+                        title: pinBtnLabel,
+                        'aria-label': pinBtnLabel,
+                        'aria-pressed': isPinned,
+                        onClick: () => {
+                          if (isPinned) store.unpinMessage?.(bot.id);
+                          else store.pinMessage?.(bot.id, m.id);
+                        },
+                      }, h(SmallIcon, { kind: 'pin', size: 13 }))
+                    : null)
+              : null;
+            const bubbleEl = h('div', { className: `dots-msg-bubble${isUser ? ' is-user' : ' is-bot'}${isAck ? ' is-ack' : ''}` },
+              storedReply
+                ? h(MessageReplyQuote, {
+                    replyTo: storedReply,
+                    botName: displayName,
+                    t,
+                    onJump: jumpToMessage,
+                  })
+                : null,
+              msgAtts.length > 0
+                ? h('div', { className: 'dots-bubble-attachments' },
+                    ...msgAtts.map((att, ai) => {
+                      if (PHOTO_TYPES.includes(attachmentType(att))) {
+                        return h(ChatPhoto, { key: att.id || ai, attachment: att, botId: bot.id, store, t });
+                      }
+                      return h(Badge, { key: att.id || ai, tone: 'neutral' },
+                        h(SmallIcon, { kind: 'paperclip', size: 11 }),
+                        att.name || dotsText(t, 'File', 'Файл'));
+                    }))
+                : null,
+              m.text && !surface?.summaryOnly
+                ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
+                    ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
+                      : isUser ? h(ChatQuestion, { text: m.text, t }) : h(ChatAnswer, { text: m.text, store, t, botId: bot.id }))
+                : null,
+              surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
+                surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
+              }) : null,
+              isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
+                ? tryGuide('dots-suggestion-chip') : null,
+              h('div', { className: 'dots-msg-foot' },
+                m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
+                isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
+                m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
+                !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
+                h('span', null, formatShortTime(m.createdAt, snap.settings?.defaultTimezone))));
+
+            bodyEl = h('div', {
+              className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
+              'data-message-id': m.id || undefined,
+              'data-message-role': m.role || undefined,
+              'data-pinned': isPinned ? 'true' : undefined,
+            },
+              h('div', { className: 'dots-msg-wrap' },
+                isUser ? replyActionEl : bubbleEl,
+                isUser ? bubbleEl : replyActionEl));
+          } else {
+            const env = item.data;
+            bodyEl = h('div', { className: 'dots-msg-row is-left' },
+              h('div', { className: 'dots-msg-bubble is-bot is-proactive' },
+                h(ChatAnswer, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
+                h('div', { className: 'dots-msg-foot' },
+                  h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
+                  h('span', null, formatShortTime(env.createdAt, snap.settings?.defaultTimezone))),
+                h(DeliveryReactionBar, { envelope: env, store, t })));
+          }
+
+          return h(Fragment, { key: item.id },
+            showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, dayLabel)) : null,
+            bodyEl);
+        });
+      }, [timelineItems, submittedSurfaces, bot.id, displayName, pinnedMessageId, highlightedMsgId,
+        isPrime, guideAvailable, store, t, zone, todayKey]);
 
       return h('div', {
         ref: canvasRef,
@@ -1269,153 +1423,7 @@
                             onClick: () => { setPromptText(prev => prev ? prev + ' ' + sug : sug); setStartersOpen(false); inputRef.current?.focus?.(); },
                           }, sug)))
                     : null)
-              : timelineItems.map((item) => {
-                  const dayLabel = dayBucketLabel(item.ts, t, snap.settings?.defaultTimezone);
-                  const showDay = dayLabel && dayLabel !== lastDayKey;
-                  if (showDay) lastDayKey = dayLabel;
-
-                  let bodyEl = null;
-                  if (item.kind === 'chat' && item.data.metadata?.factory) {
-                    bodyEl = h('div', { className:'dots-msg-row is-left', 'data-message-id':item.data.id },
-                      h('div', { className:'dots-msg-bubble is-bot' }, h(FactoryProposal, {message:item.data,store,t})));
-                  } else if (item.kind === 'call_summary') {
-                    const m = item.data;
-                    const meta = m.callMeta ?? {};
-                    const dur = formatDurationSec(meta.durationSec ?? 0);
-                    bodyEl = h('div', { className: 'dots-msg-row is-right' },
-                      h('div', { className: 'dots-call-summary-wrap' },
-                      h('button', {
-                        type: 'button',
-                        className: 'dots-call-summary-card',
-                        onClick: () => void store.openCallDetail(m.callId || meta.callId),
-                      },
-                        h('div', { className: 'dots-call-summary-head' },
-                          h('span', { className: 'dots-call-summary-meta' },
-                            h(SmallIcon, { kind: 'phone', size: 13 }),
-                            h('span', null, `${dur} · ${t('panel.callLabel')}`)),
-                          h(SmallIcon, { kind: 'chevron-right', size: 13 })),
-                        h('div', { className: 'dots-call-summary-body' }, meta.summary || m.text)),
-                      typeof DotsVoiceFollowup === 'function' && h(DotsVoiceFollowup, {
-                        store, t, message: m, onDraft: text => {
-                          if (activeBotIdRef.current !== bot.id) return;
-                          setPromptText(prev => prev.trim() ? prev + '\n' + text : text);
-                          inputRef.current?.focus?.();
-                        },
-                      })));
-                  } else if (item.kind === 'chat') {
-                    const m = item.data;
-                    const isUser = m.role === 'user';
-                    const isAck = !isUser && ['ack', 'progress', 'multi_lane_ack'].includes(m.metadata?.beat);
-                    const surface = m.role === 'assistant' && m.botId === bot.id && m.id && !m.optimistic &&
-                      !m.partial && !m.streaming && !m.dryRun && !isAck && !m.metadata?.channelId &&
-                      m.metadata?.source !== 'telegram' && typeof DotsSurfaceCard === 'function' ? m.metadata?.surface : null;
-                    const msgAtts = Array.isArray(m.attachments) ? m.attachments : [];
-                    const storedReply = normalizeStoredReplyTo(m);
-                    const canReply = !m.optimistic
-                      && Boolean(m.id)
-                      && (m.role === 'user' || m.role === 'assistant')
-                      && String(m.text ?? '').trim().length > 0;
-                    const canPin = isPinnableChatMessage(m);
-                    const isPinned = Boolean(canPin && pinnedMessageId && pinnedMessageId === m.id);
-                    const isHighlighted = Boolean(m.id && highlightedMsgId === m.id);
-                    const pinBtnLabel = isPinned
-                      ? t('pin.unpinMessage')
-                      : (pinnedMessageId ? t('pin.replaceMessage') : t('pin.pinMessage'));
-                    const replyActionEl = (canReply || canPin)
-                      ? h('div', { className: 'dots-msg-actions' },
-                          canReply
-                            ? h('button', {
-                                type: 'button',
-                                className: 'dots-msg-reply-btn',
-                                title: t('reply.action'),
-                                'aria-label': t('reply.action'),
-                                onClick: () => {
-                                  store.setReplyTarget?.(bot.id, {
-                                    messageId: m.id,
-                                    role: m.role,
-                                    quote: buildFullMessageReplyQuote(m.text, REPLY_QUOTE_MAX_UNITS),
-                                    isSelection: false,
-                                  });
-                                  setSelectionReply(null);
-                                  setTimeout(() => inputRef.current?.focus?.(), 0);
-                                },
-                              }, h(SmallIcon, { kind: 'reply', size: 14 }))
-                            : null,
-                          canPin
-                            ? h('button', {
-                                type: 'button',
-                                className: `dots-msg-pin-btn${isPinned ? ' is-pinned' : ''}`,
-                                title: pinBtnLabel,
-                                'aria-label': pinBtnLabel,
-                                'aria-pressed': isPinned,
-                                onClick: () => {
-                                  if (isPinned) store.unpinMessage?.(bot.id);
-                                  else store.pinMessage?.(bot.id, m.id);
-                                },
-                              }, h(SmallIcon, { kind: 'pin', size: 13 }))
-                            : null)
-                      : null;
-                    const bubbleEl = h('div', { className: `dots-msg-bubble${isUser ? ' is-user' : ' is-bot'}${isAck ? ' is-ack' : ''}` },
-                      storedReply
-                        ? h(MessageReplyQuote, {
-                            replyTo: storedReply,
-                            botName: displayName,
-                            t,
-                            onJump: jumpToMessage,
-                          })
-                        : null,
-                      msgAtts.length > 0
-                        ? h('div', { className: 'dots-bubble-attachments' },
-                            ...msgAtts.map((att, ai) => {
-                              if (PHOTO_TYPES.includes(attachmentType(att))) {
-                                return h(ChatPhoto, { key: att.id || ai, attachment: att, botId: bot.id, store, t });
-                              }
-                              return h(Badge, { key: att.id || ai, tone: 'neutral' },
-                                h(SmallIcon, { kind: 'paperclip', size: 11 }),
-                                att.name || dotsText(t, 'File', 'Файл'));
-                            }))
-                        : null,
-                      m.text && !surface?.summaryOnly
-                        ? h('div', { className: 'dots-msg-content', 'data-reply-text-body': 'true' },
-                            ['surface', 'voice_note', 'deepdive'].includes(m.metadata?.source) && (isUser || m.metadata?.source === 'voice_note') ? h('span', { style: { whiteSpace: 'pre-wrap' } }, m.text)
-                              : isUser ? h(SettingsMarkdown, { text: m.text, t }) : h(RichMarkdownWithVisuals, { text: m.text, store, t, botId: bot.id }))
-                        : null,
-                      surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
-                        surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
-                      }) : null,
-                      isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
-                        ? tryGuide('dots-suggestion-chip') : null,
-                      h('div', { className: 'dots-msg-foot' },
-                        m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
-                        isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,
-                        m.dryRun ? h(Badge, { tone: 'warn' }, t('chat.dryRunTag')) : null,
-                        !isAck && m.metadata?.route ? h('span', { className: 'dots-msg-route' }, String(m.metadata.route).split('/').pop()) : null,
-                        h('span', null, formatShortTime(m.createdAt, snap.settings?.defaultTimezone))));
-
-                    bodyEl = h('div', {
-                      className: `dots-msg-row${isUser ? ' is-right' : ' is-left'}${isPinned ? ' is-pinned' : ''}${isHighlighted ? ' is-jump-highlight' : ''}`,
-                      'data-message-id': m.id || undefined,
-                      'data-message-role': m.role || undefined,
-                      'data-pinned': isPinned ? 'true' : undefined,
-                    },
-                      h('div', { className: 'dots-msg-wrap' },
-                        isUser ? replyActionEl : bubbleEl,
-                        isUser ? bubbleEl : replyActionEl));
-                  } else {
-                    const env = item.data;
-                    bodyEl = h('div', { className: 'dots-msg-row is-left' },
-                      h('div', { className: 'dots-msg-bubble is-bot is-proactive' },
-                        h(RichMarkdownWithVisuals, { text: env.bodyMarkdown || env.plainTextFallback, store, t, botId: bot.id }),
-                        h('div', { className: 'dots-msg-foot' },
-                          h(Badge, { tone: env.level === 'I4' ? 'error' : (env.level === 'I3' ? 'warn' : 'accent') }, env.level || 'I2'),
-                          h('span', null, formatShortTime(env.createdAt, snap.settings?.defaultTimezone))),
-                        h(DeliveryReactionBar, { envelope: env, store, t })));
-                  }
-
-                  return h(Fragment, { key: item.id },
-                    showDay ? h('div', { className: 'dots-day-divider' }, h('span', null, dayLabel)) : null,
-                    bodyEl);
-                }))),
+              : renderedHistory)),
 
         selectionReply
           ? h('div', {
