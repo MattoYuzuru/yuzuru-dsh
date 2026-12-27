@@ -105,13 +105,13 @@ export function createAssignments(services, overrides = {}) {
     }, proposal ? 'proposed' : 'created', now), epoch, true);
   }
 
-  function stop(m, now, outcome, status = 'paused') {
+  function stop(m, now, outcome, status = 'paused', stepIndex = m.currentStepIndex) {
     const runId = m.assignment.inFlight?.runId;
     m.status = status;
     m.nextCheckAt = null;
     m.assignment.inFlight = null;
     m.assignment.pauseUntil = null;
-    return markAssignment(m, outcome, now, { runId });
+    return markAssignment(m, outcome, now, { runId, stepIndex });
   }
 
   async function control(input, epoch) {
@@ -179,10 +179,10 @@ export function createAssignments(services, overrides = {}) {
         throw new ConflictError('Select a submitted criterion');
       }
       m.steps[input.stepIndex].status = 'in_progress';
-      m.currentStepIndex = input.stepIndex;
-      a.guidance = assignmentText(input.guidance, 1000, redactor);
+      m.currentStepIndex = m.steps.findIndex(step => step.status !== 'done');
+      a.revisionNotes = { ...a.revisionNotes, [input.stepIndex]: assignmentText(input.guidance, 1000, redactor) };
       m.stallState = resetStall();
-      return save(stop(m, now, 'revised'), epoch);
+      return save(stop(m, now, 'revised', 'paused', input.stepIndex), epoch);
     }
     if (action === 'resume' || action === 'activate') {
       if (ready(m) || m.status === 'active' || expired(m, now)) throw new ConflictError('Assignment cannot resume');
@@ -213,7 +213,8 @@ export function createAssignments(services, overrides = {}) {
       live(epoch);
       if (liveBot && !expired(m, clock()) && !controller.signal.aborted) {
         const criterion = m.successCriteria[m.currentStepIndex];
-        const ownerRequest = [m.objective, criterion, m.assignment.guidance].join('\n');
+        const ownerRequest = [m.objective, criterion, m.assignment.guidance,
+          m.assignment.revisionNotes?.[m.currentStepIndex]].filter(Boolean).join('\n');
         const requiresWeb = requiresLiveSearch(ownerRequest);
         result = await botRunner.executeTick({
           bot: liveBot, runId, missionId: m.id, triggerKind: 'prospective', signal: controller.signal,

@@ -79,7 +79,6 @@
     function DotsAssignmentReview({ t, bot, title, objective, criteria, guidance, startAt, deadlineAt, cadence, zone }) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const now = Date.now();
-      const earliest = Math.max(now, Date.parse(startAt) || 0) + (criteria.length - 1) * cadence * 60000;
       const when = iso => formatDateTime(iso, t, zone);
       const heading = useRef(null);
       useEffect(() => { heading.current?.focus(); }, []);
@@ -97,9 +96,7 @@
           deadlineAt ? tr('Deadline · ', 'Срок · ') + when(deadlineAt) : tr('No deadline', 'Без срока'),
           zone,
         ].join('   /   ')),
-        deadlineAt && Date.parse(deadlineAt) <= earliest && h('div', { className: 'dots-banner', role: 'alert' },
-          tr('At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
-            'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.')),
+        dotsAssignmentTimingWarning(t, startAt, deadlineAt, criteria.length, cadence),
         h('div', { className: 'dots-hint' }, tr(
           'Scheduling lets the Dot work automatically while Dots is running. It can use allowed read tools and a paid model within its budget. Results need your review here or in Today.',
           'После подтверждения бот будет работать автоматически, пока запущен Dots. Возможны запросы к платной модели в пределах бюджета и чтение разрешённых данных. Проверьте результаты здесь или в «Сегодня».')));

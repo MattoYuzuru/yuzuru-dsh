@@ -469,3 +469,35 @@ test('when mandatory research was skipped the unverified report is rejected but 
   assert.equal(run.metrics.totalTokensOut, 25);
   assert.equal(run.metrics.totalUsd, m.totalUsdSpent);
 });
+
+test('two returned criteria keep independent revision requests, the original conditions and execution order after restart', async t => {
+  const storage = domainStorage();
+  const f = await fixture(t, { storage });
+  const task = await f.post({ ...spec, guidance: 'Keep both headings. Use only the supplied text.' });
+  await f.run(task);
+  f.advance(60);
+  const review = await f.run(task);
+  const one = await f.control(review, 'return', { stepIndex: 0, guidance: 'Count omissions in draft A.' });
+  const both = await f.control(one, 'return', { stepIndex: 1, guidance: 'Give a two-line outline.' });
+  assert.equal(both.assignment.guidance, task.assignment.guidance);
+  assert.equal(both.currentStepIndex, 0);
+  assert.deepEqual(both.assignment.history.slice(-2).map(row => row.stepIndex), [0, 1]);
+  assert.equal(both.status, 'paused');
+  assert.equal(both.nextCheckAt, null);
+  await f.feature.dispose();
+  const next = await fixture(t, { storage, time: f.time });
+  await next.control(both, 'resume');
+  const first = await next.run(task);
+  const brief = index => JSON.parse(next.calls[index].prompt.split('\n')[1]);
+  assert.equal(brief(0).ownerGuidance, task.assignment.guidance);
+  assert.equal(brief(0).revisionRequest, 'Count omissions in draft A.');
+  assert.doesNotMatch(next.calls[0].prompt, /two-line outline/);
+  assert.equal(first.currentStepIndex, 1);
+  next.advance(60);
+  const done = await next.run(task);
+  assert.equal(brief(1).ownerGuidance, task.assignment.guidance);
+  assert.equal(brief(1).revisionRequest, 'Give a two-line outline.');
+  assert.doesNotMatch(next.calls[1].prompt, /Count omissions/);
+  assert.equal(done.assignment.lastOutcome, 'review');
+  assert.equal((await next.control(done, 'accept')).status, 'completed');
+});

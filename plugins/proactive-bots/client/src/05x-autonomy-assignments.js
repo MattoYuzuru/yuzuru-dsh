@@ -93,7 +93,23 @@
         disabled: Boolean(disabled), onClick: fn }, label);
     }
 
-    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone, chat, initial, store, snap, conflict }) {
+    function dotsAssignmentZoneNotice(t, zone, current) {
+      return zone !== current && h('div', { role: 'status', className: 'dots-hint' },
+        dotsText(t, 'The Dots time zone changed. Times in this form still use ', 'Часовой пояс Dots изменился. В этой форме время по-прежнему указано для зоны ') + zone + '.');
+    }
+
+    function dotsAssignmentTimingWarning(t, startAt, deadlineAt, count, cadence) {
+      if (!deadlineAt || count < 2) return null;
+      const earliest = Math.max(Date.now(), Date.parse(startAt) || 0) + (count - 1) * cadence * 60000;
+      return Date.parse(deadlineAt) <= earliest && h('div', { className: 'dots-banner', role: 'alert' },
+        dotsText(t, 'At this interval the last step cannot start before the deadline. Shorten the interval or change the deadline.',
+          'При таком интервале последний шаг не начнётся до срока. Сократите интервал или сдвиньте срок.'));
+    }
+
+    function DotsAssignmentEditor({ t, bots, botId, original, save, busy, onClose, zone: currentZone, chat, initial, store, snap, conflict }) {
+      // datetime-local carries no offset. A settings refresh in another tab
+      // must not reinterpret a draft or shift an unchanged saved instant.
+      const [zone] = useState(currentZone);
       const tr = (en, ru) => dotsText(t, en, ru);
       const request = useRef(null);
       const [review, setReview] = useState(null);
@@ -147,6 +163,7 @@
         [1440, tr('Daily', 'Раз в сутки')], [10080, tr('Weekly', 'Раз в неделю')]];
       if (fromChat && review === zone && bot) {
         return h('section', { className: 'dots-card da-stack' },
+          dotsAssignmentZoneNotice(t, zone, currentZone),
           h(DotsAssignmentReview, { t, bot, title, objective: form.objective.trim(), criteria,
             guidance: form.guidance.trim(), startAt, deadlineAt, cadence: +form.cadence, zone }),
           suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
@@ -182,7 +199,8 @@
           ? tr('Choose another time. This minute is missing or repeated in the selected time zone.',
             'Выберите другое время. В этом часовом поясе такая минута пропущена или повторяется.')
           : tr('The deadline must follow the start and be in the future.', 'Срок должен быть позже начала и текущего времени.')) : null,
-        h('div', { className: 'dots-hint' }, tr('Dots time zone', 'Часовой пояс Dots') + ' · ' + zone,
+        dotsAssignmentZoneNotice(t, zone, currentZone),
+        h('div', { className: 'dots-hint' }, tr('Time zone', 'Часовой пояс') + ' · ' + zone,
           fromChat && tr(' · Set dates here, even if the goal mentions them.', ' · Укажите даты здесь, даже если упомянули их в тексте.')),
         h('div', { className: 'da-row' },
           ...presets.map(([n, label]) => h('button', { type: 'button', key: n, disabled: busy,
@@ -190,6 +208,9 @@
             'aria-pressed': Number(form.cadence) === n, onClick: () => set(prev => ({ ...prev, cadence: String(n) })) }, label))),
         field(tr('Minutes between steps · 15 to 43,200', 'Интервал между шагами в минутах · от 15 до 43 200'),
           'cadence', { type: 'number', min: 15, max: 43200, step: 1 }),
+        !dateError && !criteriaError && !fromChat && dotsAssignmentTimingWarning(t, startAt, deadlineAt,
+          frozen ? original.steps.filter(s => s.status !== 'done').length : criteria.length, +form.cadence),
+        !original && suspended && h('span', { className: 'dots-hint' }, tr('Runs paused. You can save a draft.', 'Запуски приостановлены. Можно сохранить черновик.')),
         h('div', { className: 'dots-hint' }, fromChat ? tr(
           'One criterion per step. No model calls until you confirm scheduling. Use plain text without links, contacts or secrets.',
           'Один критерий — один шаг. До подтверждения запуска модель не вызывается. Нужен текст без ссылок, контактов и секретов.') : tr(
@@ -210,6 +231,7 @@
       const tr = (en, ru) => dotsText(t, en, ru);
       const [action, setAction] = useState('');
       const [until, setUntil] = useState('');
+      const [pauseZone, setPauseZone] = useState(zone);
       const [feedback, setFeedback] = useState('');
       const [step, setStep] = useState(0);
       const a = m.assignment;
@@ -222,7 +244,7 @@
       const incomplete = !active && !closed && !reviewing;
       const label = key => dotsAssignmentLabel(key, t);
       const when = iso => formatDateTime(iso, t, zone);
-      const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, zone) : null;
+      const pauseUntil = action === 'pause' ? dotsAssignmentInstant(until, pauseZone) : null;
       const badPause = action === 'pause' && until && (!pauseUntil || Date.parse(pauseUntil) <= Date.now()
         || (m.deadlineAt && Date.parse(pauseUntil) >= Date.parse(m.deadlineAt)));
       const confirm = (kind, body) => save(m, kind, body).then(ok => { if (ok) { setAction(''); setFeedback(''); setUntil(''); } });
@@ -232,7 +254,7 @@
       const interval = cadence % 1440 === 0 ? (cadence / 1440) + tr(' d', ' дн.')
         : cadence % 60 === 0 ? (cadence / 60) + tr(' h', ' ч') : cadence + tr(' min', ' мин');
       const actionLabel = action === 'cancel' ? tr('Cancel assignment and stop work?', 'Отменить поручение и остановить работу?')
-        : action === 'pause' ? tr('Resume on this device at (optional)', 'Возобновить по местному времени (необязательно)')
+        : action === 'pause' ? tr('Resume at (optional)', 'Возобновить в указанное время (необязательно)')
         : tr('What needs revising?', 'Что нужно исправить?');
       return h('article', { id: rowId, tabIndex: -1, className: 'dots-card da-stack' },
         h('div', { className: 'da-row' },
@@ -269,6 +291,7 @@
               h('span', { className: 'dots-hint' }, s.status === 'done' ? tr('Submitted', 'Есть результат')
                 : s.status === 'blocked' ? tr('Blocked', 'Нужно уточнение')
                 : s.status === 'in_progress' ? tr('In progress', 'В работе') : tr('Pending', 'В очереди'))),
+            a.revisionNotes?.[i] && h('div', { className: 'da-note' }, tr('Revision request · ', 'Комментарий к доработке · ') + a.revisionNotes[i]),
             s.checkpointNote ? h('div', { className: 'da-note' }, s.checkpointNote) : null,
             ...s.artifactRefs.map(ref => h('div', { key: ref, className: 'dots-hint' }, ref)),
             !closed && !a.inFlight && s.status === 'done' ? btn(tr('Request revision', 'Вернуть на доработку'), () => {
@@ -285,8 +308,12 @@
               action === 'return' ? h('textarea', { className: 'dots-textarea', rows: 2, maxLength: 1000, value: feedback,
                 onChange: ev => setFeedback(ev.target.value) }) : null,
               action === 'pause' ? h('input', { className: 'dots-input', type: 'datetime-local', value: until, onChange: ev => setUntil(ev.target.value) }) : null),
+            action === 'return' && m.steps.slice(step + 1).some(s => s.status === 'done') && h('div', { className: 'dots-hint' },
+              tr('Later results stay as submitted. Request a revision for any that depend on this step.',
+                'Результаты следующих шагов останутся прежними. Если они зависят от этой правки, верните их на доработку отдельно.')),
+            action === 'pause' && dotsAssignmentZoneNotice(t, pauseZone, zone),
             action === 'pause' ? h('div', { className: 'dots-hint', role: badPause ? 'alert' : undefined },
-              zone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
+              pauseZone, badPause ? tr(' · Choose an unambiguous future time before the deadline.',
                 ' · Выберите однозначное время в будущем до окончания срока.') : null) : null,
             h('div', { className: 'dots-actions' },
               btn(action === 'cancel' ? tr('Confirm cancellation', 'Подтвердить отмену') : action === 'return'
@@ -302,7 +329,7 @@
               paused || expired || Date.parse(a.startAt) > Date.now(), 'dots-btn-primary') : null,
             incomplete ? btn(m.status === 'draft' ? tr('Review and schedule', 'Проверить и запланировать') : tr('Resume', 'Продолжить'),
               () => m.status === 'draft' ? setAction('activate') : confirm('resume'), paused || expired, 'dots-btn-primary') : null,
-            active ? btn(tr('Pause…', 'На паузу…'), () => setAction('pause')) : null,
+            active ? btn(tr('Pause…', 'На паузу…'), () => { setUntil(''); setPauseZone(zone); setAction('pause'); }) : null,
             !a.inFlight ? btn(tr('Edit', 'Изменить'), onEdit) : null,
             btn(tr('Cancel assignment', 'Отменить поручение'), () => setAction('cancel'), false, 'dots-btn-danger')) : null,
           h('details', null,

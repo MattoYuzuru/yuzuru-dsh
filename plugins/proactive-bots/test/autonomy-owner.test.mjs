@@ -170,3 +170,54 @@ test('one API surface isolates assignments, lookahead and learning, with creatio
   await runtime.dispose();
   await assert.rejects(post({ area: 'assignments', action: 'create' }), /disposed/);
 });
+
+test('timezone changes cannot silently reinterpret an open draft, edited instant or timed pause', async t => {
+  const { store, render } = await setup(t);
+  const year = new Date().getUTCFullYear() + 2;
+  const zone = defaultTimezone => { store.state.settings = { defaultTimezone }; };
+  const fill = (label, value) => render().input(label).props.onChange({ target: { value } });
+  zone('Asia/Kathmandu');
+  render().button('New assignment').props.onClick();
+  fill('Title', 'Review');
+  fill('Goal and constraints', 'Review the provided schedule');
+  fill('Acceptance criteria · one per line', 'Confirm timing');
+  fill('Start · blank for now', year + '-01-02T00:15');
+  fill('Deadline (optional)', year + '-01-02T12:15');
+  zone('UTC');
+  await render().button('Schedule').props.onClick();
+  const original = store.state.missions[0];
+  assert.equal(original.assignment.startAt, year + '-01-01T18:30:00.000Z');
+  assert.equal(original.deadlineAt, year + '-01-02T06:30:00.000Z');
+  render().button('Edit').props.onClick();
+  fill('Title', 'Updated');
+  zone('Europe/Berlin');
+  await render().button('Save changes').props.onClick();
+  assert.equal(store.state.missions[0].assignment.startAt, original.assignment.startAt);
+  assert.equal(store.state.missions[0].deadlineAt, original.deadlineAt);
+  render().button('Pause…').props.onClick();
+  render().nodes.find(n => n.props.type === 'datetime-local').props.onChange({ target: { value: year + '-01-02T02:00' } });
+  zone('America/Chicago');
+  await render().button('Pause').props.onClick();
+  assert.equal(store.state.missions[0].assignment.pauseUntil, year + '-01-02T01:00:00.000Z');
+});
+
+test('Today warns when the last step cannot start before the deadline and explains disabled scheduling', async t => {
+  const { store, render } = await setup(t);
+  const year = new Date().getUTCFullYear() + 2;
+  const fill = (label, value) => render().input(label).props.onChange({ target: { value } });
+  render().button('New assignment').props.onClick();
+  fill('Title', 'Review');
+  fill('Goal and constraints', 'Review the schedule');
+  fill('Acceptance criteria · one per line', 'Confirm timing\nCompare plans');
+  fill('Start · blank for now', year + '-01-02T12:00');
+  fill('Deadline (optional)', year + '-01-03T12:00');
+  const warning = /last step cannot start/;
+  const warns = () => render().nodes.some(n => n.props.role === 'alert' && warning.test(n.children.join(' ')));
+  assert.ok(warns());
+  render().button('Hourly').props.onClick();
+  assert.equal(warns(), false);
+  store.state.globalPaused = true;
+  assert.equal(render().button('Schedule').props.disabled, true);
+  assert.equal(render().button('Save draft').props.disabled, false);
+  assert.ok(render().has('Runs paused. You can save a draft.'));
+});
