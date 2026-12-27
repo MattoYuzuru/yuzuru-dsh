@@ -149,6 +149,10 @@ export class BotApi {
     if (typeof path !== 'string' || !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+$/.test(path)
       || !fits(info.file_size) || path.length > 255) throw failure('media');
     const bytes = await this.#request('/file/bot' + this.#token + '/' + path, null, signal, limit, 25_000);
+    // A connection can end cleanly after the media header. Retry the
+    // download, never a paid inference with a partial recording or photo.
+    if ((info.file_size !== undefined && bytes.length !== info.file_size) ||
+        (file.file_size !== undefined && bytes.length !== file.file_size)) throw failure('network');
     const supported = kind === 'photo' ? bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
       : kind === 'voice' ? bytes.toString('ascii', 0, 4) === 'OggS'
         : bytes.toString('ascii', 4, 8) === 'ftyp';

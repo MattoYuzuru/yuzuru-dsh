@@ -993,9 +993,9 @@ export class TelegramRemote {
     if (messageId && !options.project && this.tasks?.beforeEdit) await this.tasks.beforeEdit(messageId);
     const bindings = [];
     const inline_keyboard = rows.map(row => row.map(({ text, command, style, id }) => {
-      // Automatic edits must not invalidate an in-flight Pause, Stop or
-      // Refresh click just because the next project step has started.
-      if (options.project) for (const [key, entry] of this.#buttons) {
+      // Reuse a still-valid cancellation on the same message even when
+      // the owner refreshes manually while another tap is in transit.
+      if (options.project || (messageId && taskStop(this.tasks, command.action, command.choice))) for (const [key, entry] of this.#buttons) {
         if (entry.messageId === messageId && entry.expires > this.now() &&
             JSON.stringify(entry.command) === JSON.stringify(command)) { id = key; break; }
       }
@@ -1066,6 +1066,7 @@ export class TelegramRemote {
     const cancel = this.#button('Остановить ответ', { action: 'cancel', job: job.id }, 'danger');
     const started = Date.now();
     let last = 0, label = '', pending, pulse, stageTimer, completed, issued = false, delivered = 0, stopped = false;
+    let downloading = false;
     const progress = (next = label, force = false) => {
       label = next;
       // Only the first acknowledgement gates execution. Later progress edits
@@ -1121,6 +1122,7 @@ export class TelegramRemote {
       pulse.unref?.();
       let media;
       if (msg.voice || msg.video_note || msg.photo) {
+        downloading = true;
         mark('download');
         try { media = await this.#api.media(msg, signal); }
         catch (error) {
@@ -1133,6 +1135,7 @@ export class TelegramRemote {
           try { media = await this.#api.media(msg, signal); }
           catch (retry) { this.#delivery.limit(retry); throw retry; }
         }
+        downloading = false;
       }
       if (msg.voice || msg.video_note) onStage('speech');
       else mark('model');
@@ -1195,6 +1198,9 @@ export class TelegramRemote {
       } else if (item.carry) {
         if (code === 'private') description = 'Нельзя передавать ссылки, секреты и служебные данные. Вопрос — до 1 800 знаков.';
         if (code === 'expired') description = 'Временный диалог закрыт. Откройте /carry.';
+      } else if (downloading && ['network', 'timeout'].includes(code)) {
+        buttons.unshift(this.#retryButton(item));
+        description = 'Не удалось загрузить файл из Telegram. Модель не вызывалась. Попробуйте ещё раз.';
       } else if (['speech_timeout', 'timeout', 'transcription', 'network', 'unavailable', 'failed'].includes(code)) {
         buttons.unshift(this.#retryButton(item));
         description += '\nПовтор может снова израсходовать квоту.';
