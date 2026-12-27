@@ -1,3 +1,5 @@
+import { withoutWebOptOut } from './owner-search.js';
+
 // Turn a direct request for a specific number of workers into a dispatch
 // contract. The model still proposes a breakdown for unnumbered research.
 // A statement about concurrency, another person's quote, or a request to
@@ -55,17 +57,37 @@ export function explicitParallelPlan(text) {
   return { mode:'multi_lane', text:'', tokensIn:0, tokensOut:0, costUsd:0, lanes };
 }
 
+// Keep references to other material on the normal read-only path. These
+// hints only select a narrower execution mode. They never grant access.
+const fileReference = /(?:^|\s)[~./]*\/\p{L}|\.(?:csv|xlsx?|pdf|json|txt|docx?|md)\b|файл|папк|документ|вложени|вложенны|репозитори|\b(?:files?|folders?|documents?|attachments?|repository|workspace|github)\b/iu;
+const privateReference = /почт[аеуы]|писем|письм|календар|расписани|переписк|из чата|истори[ию]|из памяти|помнишь|сесси|телеграм|замет[ко]|сохрани|отправь|напомни|\b(?:api|mcp|lms|telegram|email|mail|history|memory|calendar|schedule|chat|sessions?|notes?|remind|send|save)\b/iu;
+const webReference = /интернет|веб[- ]?поиск|браузер|сайт|ссылк|источник|новост|погод|поищи|загугли|\b(?:website|links?|sources?|browser|search|online|fetch|news|weather)\b/iu;
+export function referencesResources(text) {
+  return /https?:|www\.|@/iu.test(text) || fileReference.test(text) || privateReference.test(text)
+    || webReference.test(withoutWebOptOut(text));
+}
+
+const supplied = /по\s+(?:(?:этим|предоставленным|указанным|следующим|исходным|привед[её]нным)\s+)?данным|только\s+(?:из\s+)?(?:условия|сообщения|текста)|\b(?:(?:provided|supplied|given|following|these) (?:data|figures|numbers|values|options)|data below)\b/iu;
+const quantities = /посчитай|рассчитай|вычисли|сколько|расч[её]т|смет[ауы]|стоимост|дешевле|скидк|руб|прибыл|минут|час(?:а|ов)?(?!\p{L})|[%₽$€£×÷]|\d\s*[-+*/]\s*\d|\b(?:calculate|compute|how much|how many|costs?|prices?|minutes?|hours?|discount|budget)\b/iu;
+export function suppliedParallelData(text, lanes) {
+  if (referencesResources(text) || lanes.some(l => referencesResources([l.title, l.objective, l.focus].join('\n')))) return false;
+  return supplied.test(text) || (text.match(/\p{L}\s*[:=–—]\s*\d/gu) ?? []).length >= 2
+    || (quantities.test(text) && (text.match(/\d+(?:[.,]\d+)?/gu) ?? []).length >= 2);
+}
+
 // For a direct, self-contained calculation the built-in synthesis prompt
 // contains the word 'synthesize' even when the owner only wants a total.
 // Keep lookups, longer analyses, and requests for deeper reasoning on the
 // normal plan. This signal never authorizes a worker or changes its tools.
 export function simpleParallelCalculation(text, lanes) {
-  if (typeof text !== 'string' || text.length > 500 || (text.match(/\d+(?:[.,]\d+)?/gu) ?? []).length < 2 ||
+  if (typeof text !== 'string' || text.length > 500) return false;
+  const brief = withoutWebOptOut(text);
+  if ((text.match(/\d+(?:[.,]\d+)?/gu) ?? []).length < 2 ||
       /[\r\n<>@#\x60]|https?:|www\./iu.test(text) ||
       /глубок|подробн|тщательн|исслед|анализ|аудит|архитектур|оптимиз|стратег|риск|прогноз|максимальн\p{L}* (?:усили|вниман)|усиленн|с максимальным|сильн\p{L}* модел|максимум усилий/iu.test(text) ||
-      /источник|новост|проверь в|расписани|программ|код(?!\p{L})|сайт|интернет|веб-поиск|поиск в|поищи|в файл|из файл|помнишь|сохрани|напомни|браузер|отправь/iu.test(text) ||
+      /источник|новост|проверь в|расписани|программ|код(?!\p{L})|сайт|интернет|веб-поиск|поиск в|поищи|в файл|из файл|помнишь|сохрани|напомни|браузер|отправь/iu.test(brief) ||
       /инвест|трейд|налог|курс\p{L}* валют|закон(?!ч)|юридич|кредит|банков|страхов|здоров|лекарств|диагноз|медицин|дозиров|рецепт/iu.test(text) ||
-      /\b(?:high|max|xhigh|advanced|deep|thorough|detailed|research|analys[ie]|audit|architect|optimi[sz]|strategy|forecast|risk|invest|banking|loan|tax(?:es)?\b|legal|lawyer|medic|treatment|sources?|website|online|code\b|prescription|dose|browse|search|send\b|calendar|file\b)/iu.test(text)) return false;
+      /\b(?:high|max|xhigh|advanced|deep|thorough|detailed|research|analys[ie]|audit|architect|optimi[sz]|strategy|forecast|risk|invest|banking|loan|tax(?:es)?\b|legal|lawyer|medic|treatment|sources?|website|online|code\b|prescription|dose|browse|search|send\b|calendar|file\b)/iu.test(brief)) return false;
   // A direct API launch can also include arbitrary owner-authored lane
   // descriptions. Keep the shortcut scoped to our own dispatch plan.
   const plan = explicitParallelPlan(text);

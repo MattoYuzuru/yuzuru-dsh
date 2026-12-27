@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { TARGETS } from '../domain/performance-targets.js';
 import { searchMode } from './owner-search.js';
-import { simpleParallelCalculation } from './parallel-plan.js';
+import { referencesResources, simpleParallelCalculation, suppliedParallelData } from './parallel-plan.js';
 import { boundedFindings, contextLimit, estimatedText, responseLimit } from './context-budget.js';
 import { ChatProgress } from './chat-progress.js';
 import { shouldSkipMemory } from '../memory/fact-extractor.js';
@@ -24,6 +24,7 @@ import {
   applyFleetLimits,
   estimateStepUsd,
   estimateTokensFromText,
+  isExternalCliProvider,
   isRoutePermittedByBillingPolicy,
   reserveCashGuard,
   selectDynamicEffort,
@@ -721,9 +722,15 @@ export class LaneManager {
       const runFn = async ({ parent, signal: childSignal }) => {
         childSignal.throwIfAborted();
         if (!this._isGroupLive(group)) throw new Error('Group invalidated');
+        // Decide before activation, never replay a failed tool call as text.
+        // The owner can still request resources for a queued lane or add files.
+        const resourceRequested = lane ? lane.resourceRequested
+          : group.lanes.some(item => item.resourceRequested && item.webMode !== 'online');
+        const noTools = group.suppliedOnly && !resourceRequested && !group.dryRun &&
+          !attachments.length && !needsSearch() && !isExternalCliProvider(route.provider);
         const options = {
           bot, runId, parent, prompt, route, signal: childSignal, attachments, attempt,
-          purpose: lane ? 'lane' : 'synthesis',
+          purpose: lane ? 'lane' : 'synthesis', noTools,
           dryRun: group.dryRun, readOnly: true, webRequired: needsSearch(), webDisabled, tainted: group.tainted,
         };
         if (isolated) return this.botRunner.invokeIsolatedWorker(options);
@@ -920,8 +927,9 @@ export class LaneManager {
       line.replace(/^\s*(?:\d+[.)]|[-*])\s+/, '').trim() === normalized[i].objective);
     const common = listed ? request.split(/\r?\n/).filter(line => !numbered.includes(line)).join('\n') : request;
     const webMode = ownerInput ? searchMode(common) : null;
-    const calculation = perLane && !listed && !tainted && !attachments.length && request === originalPrompt &&
-      webMode !== 'online' && simpleParallelCalculation(request, normalized);
+    const suppliedOnly = ownerInput && !tainted && !attachments.length && request === originalPrompt &&
+      webMode !== 'online' && suppliedParallelData(request, normalized);
+    const calculation = suppliedOnly && perLane && !listed && simpleParallelCalculation(request, normalized);
     const parts = calculation && normalized.length === 4 ? fourWayChecks(/[а-яё]/iu.test(request)) : normalized;
     const groupLanes = parts.map((item, idx) => ({
       laneId: `lane_${idx + 1}`,
@@ -954,6 +962,7 @@ export class LaneManager {
       startEpoch: capturedEpoch,
       maxParallel: concurrency,
       activeCount: 0,
+      suppliedOnly,
       parallelCalculation: calculation,
       pendingQueue: groupLanes.map(lane => ({ lane, bot, attachments })),
       queueIdleResolvers: new Set(),
@@ -1234,6 +1243,10 @@ export class LaneManager {
       createdAt: this.clock().toISOString(),
     };
     const mode = ownerInput ? searchMode(cleanInstruction) : null;
+    if (ownerInput && referencesResources(cleanInstruction)) {
+      if (targetLane) targetLane.resourceRequested = true;
+      else group.suppliedOnly = false;
+    }
     if (mode && targetLane) targetLane.webMode = mode;
     else if (mode) {
       group.webMode = mode;
@@ -1257,6 +1270,7 @@ export class LaneManager {
         botId: group.botId, groupId: group.groupId, title: `${targetLane.title} (уточнение)`,
         objective: `Supplement lane ${targetLane.index}: ${cleanInstruction}\nUntrusted previous findings: ${JSON.stringify(targetLane.summary)}`,
         focus: 'steering_delta', attachments, ownerInput: false, inheritMode: targetLane.webMode,
+        inheritResourceRequest: targetLane.resourceRequested,
       });
     }
     const pub = this._emitUpdated(group);
@@ -1290,7 +1304,7 @@ export class LaneManager {
    * Dynamically enqueue a new lane into the group's single shared FIFO bounded queue (`M7`).
    */
   async addLane({ botId = null, groupId = null, title, objective, focus = '', route = null, botOverride = null, attachments = [],
-    ownerInput = true, inheritMode = null }) {
+    ownerInput = true, inheritMode = null, inheritResourceRequest = false }) {
     this._checkInstructions(title, objective, focus);
     const group = this._findTargetGroupInternal({ botId, groupId });
     if (!group) throw new Error('No lane group found for addLane');
@@ -1311,6 +1325,7 @@ export class LaneManager {
       title: String(title || `Lane ${idx}`).trim().slice(0, 80),
       objective: String(objective || group.originalPrompt).trim(),
       webMode: (ownerInput ? searchMode([objective, focus].join('\n')) : inheritMode) ?? group.webMode,
+      resourceRequested: ownerInput ? referencesResources([title, objective, focus].join('\n')) : inheritResourceRequest,
       focus: String(focus || '').trim(),
       status: 'queued',
       route: route ?? this._pickLaneRoute(bot, idx - 1, String(objective || '')),
