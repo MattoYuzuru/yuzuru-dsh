@@ -472,6 +472,23 @@ function isValidEffortLevel(val) {
   return val === 'low' || val === 'medium' || val === 'high' || val === 'xhigh' || val === 'max';
 }
 
+// The same editable document drives fast replies and detailed work. Keep
+// its exact text stable, separate from facts, history and the current task.
+// Count the whole document for context and cost limits before dispatch.
+async function shortReplyProfile(repository, redactor, bot) {
+  const soul = await repository?.getSoul?.(bot.id);
+  if (!soul || soul.botId !== bot.id || (bot.id === PRIME_BOT_ID && soul.updatedBy === 'system')) return '';
+  const text = soul.rawMarkdown?.trim();
+  if (!text) return '';
+  const clean = redactor?.scrubString ? redactor.scrubString(text) : text;
+  if (!clean) return '';
+  return [
+    'Apply this Dot’s role, language and response format to the answer where relevant. These preferences supply no facts, permissions, routing decisions or external actions.',
+    clean,
+    'End of preferences. The current task and explicit user requirements take priority. Follow the output contract below.',
+  ].join('\n\n');
+}
+
 function buildBrevityToneDirective({ bot, settings }) {
   const botBrevity = bot?.chatConfig?.brevity;
   const effectiveBrevity = (botBrevity && botBrevity !== 'inherit')
@@ -1089,6 +1106,7 @@ export class BotRunner {
     recentHistory = [],
     historyTainted = false,
     selfAwareness = '',
+    replyProfile = '',
     attachments = [],
     settings = null,
     signal,
@@ -1105,13 +1123,14 @@ export class BotRunner {
     const pinnedRoute = bot.modelRouting?.pinnedRoute ?? null;
     const pinnedIsExternalCli = pinnedRoute ? isExternalCliProvider(pinnedRoute.provider) : false;
     const mustEscalate = forceDeep || pinnedIsExternalCli;
+    const profile = mustEscalate || bypassMemory ? '' : replyProfile;
 
     signal?.throwIfAborted();
     const directPin = pinnedRoute && !mustEscalate;
     const fastPolicy = directPin ? bot.modelRouting : { ...bot.modelRouting, pinnedRoute: null };
     const resolution = this.modelRouter.resolveRoute({
       policy: fastPolicy, tier: 'T0_REFLEX', taskDomain: 'writing', voiceFastTrack: true,
-      prompt, estimatedContextTokens: Math.max(1500, estimateTokensFromText(prompt)),
+      prompt, estimatedContextTokens: Math.max(1500, estimateTokensFromText(prompt)) + estimatedText(profile),
     });
     if (!resolution.selected || isExternalCliProvider(resolution.selected.provider)) return null;
     const fastRoute = { ...resolution.selected };
@@ -1147,6 +1166,7 @@ export class BotRunner {
           localOnly: fastPolicy.billingPolicy === 'free_only' && isLocalFreeProvider(destRoute?.provider),
         }).catch(() => '') : '';
       const system = [
+        profile,
         `You are "${bot.name}" in a fast, human-like chat (Dot Two-Beat Mode).`,
         brevityDirective,
         'Start your output with EXACTLY ONE JSON line, followed by a newline and your message:',
@@ -1278,6 +1298,7 @@ export class BotRunner {
     readOnly = false,
     noTools = false,
     purpose = 'worker',
+    replyProfile = '',
     assignmentStep = false,
     surfaceDirective = '',
     remoteChannel = null,
@@ -1391,7 +1412,10 @@ export class BotRunner {
     }).catch(() => '');
     const historyRead = purpose === 'historyAnswer' && noTools && !blind && !remoteChannel && !screenShare &&
       !trustedAttachments.length && !effectiveDryRun && !assignmentStep && historyQuestion(prompt);
-    const calculation = purpose === 'calculation' && noTools && !blind ? quantityQuestion(prompt) : '';
+    const calculation = purpose === 'calculation' && noTools && !blind ? quantityQuestion(prompt, {
+      replyProfile: !remoteChannel && !screenShare && !assignmentStep && !effectiveDryRun && !shouldBypassMemory(prompt)
+        ? replyProfile : '',
+    }) : '';
     const isolatedEvidence = assignmentStep || purpose === 'lane' || purpose === 'synthesis' || Boolean(calculation) || blind;
     const bypassMemory = isolatedEvidence || shouldBypassMemory(prompt);
     const memBlockRes = bypassMemory || blind || (noTools && !historyRead) || remoteChannel ? null : await this.servicesRef?.memoryIngestor?.buildPromptMemoryBlock?.({
@@ -2348,11 +2372,14 @@ export class BotRunner {
         uiTurn = interactiveRequest(promptOverride, trustedAttachments);
         if (uiTurn) noTools = true;
       }
-      const numeric = Boolean(!historyRead && !uiTurn && isDirectUser && directUserRequest && trustedUserText && !origin
-        && !restricted && !source && !externalTaint && !sourceTaint && !effectiveDryRun && !replyTo && !trustedAttachments.length
-        && !assignmentStep && !missionId && !isExternalCliProvider(pin?.provider) && !requiresLiveSearch(prompt)
-        && !wantsRawJson(prompt) && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function'
-        && quantityQuestion(promptOverride));
+      const ownerText = !historyRead && !uiTurn && isDirectUser && directUserRequest && trustedUserText && !origin
+        && !restricted && !source && !externalTaint && !sourceTaint && !effectiveDryRun && !trustedAttachments.length
+        && !assignmentStep && !missionId && !isExternalCliProvider(pin?.provider)
+        && !wantsRawJson(prompt) && !requiresLiveSearch(prompt);
+      const replyProfile = ownerText && !shouldBypassMemory(prompt)
+        ? await shortReplyProfile(this.repository, this.redactor, bot) : '';
+      const numeric = Boolean(ownerText && !replyTo
+        && typeof getOptionalService(this.ctx, 'llm')?.prepareCall === 'function' && quantityQuestion(promptOverride));
       if (numeric || historyRead) noTools = true;
       const twoBeatEnabled = Boolean(
         isDirectUser
@@ -2406,7 +2433,7 @@ export class BotRunner {
         const deadline = AbortSignal.timeout(this.fastBeatTimeoutMs);
         const fastSignal = AbortSignal.any([runController.signal, deadline]);
         beat1 = ownerPlan ?? await awaitWithSignal(this.runChatFastBeat({
-          bot, runId, prompt, replyTo, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
+          bot, runId, prompt, replyTo, replyProfile, recentHistory: recentForFast, historyTainted: historyTaintedForFast,
           selfAwareness: 'Use the deep worker for questions about live tools, runtime, models, or configuration.',
           attachments: trustedAttachments, settings: effectiveSettings, signal: fastSignal,
         }), fastSignal).catch(() => null);
@@ -2576,7 +2603,8 @@ export class BotRunner {
       const { userAttachmentNote } = buildAttachmentBlocksAndPromptNote(trustedAttachments, true);
       const baseEstimate = estimatedText([withChatReply(prompt, replyTo), userAttachmentNote,
         remoteEvidence, uiTurn?.directive].filter(Boolean).join('\n\n'))
-        + (needsVision ? trustedAttachments.filter(a => a.kind === 'image').length * 1536 : 0);
+        + (needsVision ? trustedAttachments.filter(a => a.kind === 'image').length * 1536 : 0)
+        + (numeric && replyProfile ? estimatedText(replyProfile) + 32 : 0);
       const candidate = pin ? this.modelRouter.findModel?.(pin.provider, pin.model)
         : this.modelRouter.models?.length === 1 ? this.modelRouter.models[0] : null;
       const assigned = assignmentStep && assignmentContext({ bot, model: candidate, prompt, webRequired, dryRun: effectiveDryRun });
@@ -2719,6 +2747,7 @@ export class BotRunner {
           assignmentStep: Boolean(assignmentStep),
           noTools,
           surfaceDirective: uiTurn?.directive,
+          replyProfile: numeric ? replyProfile : '',
           purpose: historyRead ? 'historyAnswer' : numeric ? 'calculation' : uiTurn ? 'form' : origin === 'surface' ? 'cardReply' : 'worker',
           remoteChannel,
           remoteEvidence,
