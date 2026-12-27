@@ -22,6 +22,7 @@
     "native/deepdive",
     "client",
     "scripts/build-client.mjs",
+    "scripts/setup-silero.mjs",
     "scripts/prepare-silero-samples.mjs",
     "scripts/check-memory-semantic.mjs",
     "cordis.patch.yml",
@@ -32,6 +33,7 @@
   ],
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
+    "setup:silero": "node scripts/setup-silero.mjs",
     "test": "node --test test/*.test.mjs",
     "check": "node --check index.js && node --check client.js && node --check scripts/build-client.mjs && find core test -name '*.js' -o -name '*.mjs' | xargs -n1 node --check"
   },
