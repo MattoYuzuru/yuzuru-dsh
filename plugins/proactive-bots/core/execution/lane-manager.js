@@ -178,6 +178,7 @@ function recordUsage(group, { input, output, usd, incomplete, tools }) {
   group.metrics.totalUsd += usd;
   group.metrics.toolCallCount += tools;
   if (incomplete) group.metrics.usageIncomplete = true;
+  if (incomplete && usd > 0) group.incompleteCost = true;
 }
 
 function researchEstimate(model, prompt, attachments) {
@@ -216,6 +217,21 @@ function denyBudget(group, lane, reason) {
   deniedStep(lane, 'budget', budgetExplanation(group, reason));
 }
 
+function incompleteUsageNote(group, ru) {
+  const { metrics } = group;
+  if (!metrics.usageIncomplete) return '';
+  const counts = metrics.totalTokensIn || metrics.totalTokensOut
+    ? (ru ? 'Отчёт о токенах неполный.' : 'Only partial token counts are available for the lanes.')
+    : (ru ? 'Расход токенов по потокам неизвестен.' : 'Lane token counts are unknown.');
+  // An incomplete subscription report does not imply a cash hold, even
+  // when a paid planner or a different lane contributed to the run cost.
+  if (!group.incompleteCost) return counts;
+  const estimate = Number((group.spentBeforeLaunch + metrics.totalUsd).toFixed(6));
+  return counts + (ru
+    ? ` Оценка расходов на весь запуск — $${estimate}. В неё может входить резерв Dots. Точная сумма списания у провайдера неизвестна.`
+    : ` The $${estimate} estimate for this run may include a Dots reserve. The provider’s actual charge is unknown.`);
+}
+
 function blockedResearch(group) {
   const ru = /[А-Яа-яЁё]/u.test(group.originalPrompt);
   const budgetReason = group.budgetReason ?? group.lanes.find(l => l.budgetReason)?.budgetReason;
@@ -223,7 +239,8 @@ function blockedResearch(group) {
     const preflight = !group.budgetExceeded && group.lanes.every(l => l.blockedBy === 'budget');
     const status = preflight ? (ru ? 'Потоки не запускались.' : 'No lanes started.')
       : (ru ? 'Исследование остановлено.' : 'Research stopped.');
-    return { error: 'budget_capped', budgetReason, text: status + ' ' + budgetExplanation(group, budgetReason) };
+    const text = [status + ' ' + budgetExplanation(group, budgetReason), incompleteUsageNote(group, ru)].filter(Boolean).join('\n\n');
+    return { error: 'budget_capped', budgetReason, text };
   }
   if (group.lanes.some(l => l.blockedBy === 'lookup')) {
     return { error: 'search_skipped', text: ru
@@ -1154,6 +1171,7 @@ export class LaneManager {
               ...(completed && researchMetadata(synthesis, group.lanes.filter(lane => lane.status === 'completed'))),
               ...(!completed ? { error: true, status: blocked?.error === 'budget_capped' ? 'budget_capped' : 'failed' } : {}),
               ...(blocked?.budgetReason && { budgetReason: blocked.budgetReason }),
+              ...(blocked?.budgetReason && group.metrics.usageIncomplete && { usageIncomplete: true }),
               lanesTotal: group.lanes.length, steeringCount: group.steeringNotes.length,
             },
             createdAt: this.clock().toISOString(),

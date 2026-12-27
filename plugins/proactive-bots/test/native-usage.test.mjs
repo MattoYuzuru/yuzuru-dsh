@@ -415,25 +415,76 @@ test('subscription still admits a second step at the exact token limit when all 
   f.cleaned();
 });
 
-async function parallel(t, maxTokensPerRun, meter, limits = {}) {
+async function parallel(t, maxTokensPerRun, meter, limits = {}, { selected, originalPrompt = 'Study', spentUsd = 0 } = {}) {
   const children = [];
   const f = setup(({ childId }) => {
     children.push(childId);
     return { childId, result: new Promise(() => {}) };
+  }, selected);
+  const manager = new LaneManager({
+    botRunner: f.runner, jobsAnchor: f.services.jobsAnchor, cashGuard: f.cashGuard, repository: f.repository,
   });
-  const manager = new LaneManager({ botRunner: f.runner, jobsAnchor: f.services.jobsAnchor, cashGuard: f.cashGuard });
   t.after(() => manager.dispose());
   f.bot.modelRouting.maxParallelWorkers = 2;
   Object.assign(f.bot.governance.budgets, { maxTokensPerRun, ...limits });
   f.ctx.tokenMeter = { measure: ({ id }) => ({ totalTokens: meter[children.indexOf(id)] }) };
-  const group = await manager.launchGroup({ bot: f.bot, originalPrompt: 'Study', lanes: ['A', 'B'], spentTokens: 500 });
+  const group = await manager.launchGroup({ bot: f.bot, originalPrompt, lanes: ['A', 'B'], spentTokens: 500, spentUsd });
   await tick();
   assert.equal(children.length, 2);
   return { f, group, a: children[0], b: children[1] };
 }
 
+for (const [limit, usage, estimate] of [
+  [16000, null, 0.004548],
+  [24000, { inputTokens: 12521, outputTokens: 232, costUsd: 0.001517 }, 0.006065],
+  [32000, { inputTokens: 12525, outputTokens: 114, costUsd: 0.001369 }, 0.005917],
+]) {
+  test('budget chat distinguishes missing and partial token reports at ' + limit, { timeout: 2000 }, async t => {
+    // Synthetic meter and output allowance give a $0.004548 hold for each
+    // in-flight DeepSeek Flash request. Only one lacks a final receipt.
+    const { f, group, a, b } = await parallel(t, limit, [9160, 9160], {}, { originalPrompt: 'Исследуй' });
+    f.dispatch(a, 1500);
+    if (usage) {
+      f.dispatch(b, 1500);
+      f.durable(a, 1, { usage });
+    }
+    assert.throws(() => f.dispatch(usage ? a : b, 1500), { code: 'proactive_bots/budget_exceeded' });
+    const final = await group.donePromise;
+    const message = (await f.repository.listChatMessages(f.bot.id)).at(-1);
+    assert.deepEqual(f.calls, usage ? [a, b] : [a]);
+    assert.equal(final.metrics.totalTokensIn, usage?.inputTokens ?? 0);
+    assert.equal(final.metrics.totalTokensOut, usage?.outputTokens ?? 0);
+    assert.equal(final.metrics.usageIncomplete, true);
+    assert.equal(f.cashGuard.getDailyCashUsd(), estimate);
+    assert.equal(message.metadata.status, 'budget_capped');
+    assert.equal(message.metadata.usageIncomplete, true);
+    assert.equal(message.text, final.synthesisSummary);
+    assert.match(message.text, usage ? /токен.*неполный/iu : /токен.*неизвест/iu);
+    assert.ok(message.text.includes('$' + estimate + '.'));
+    assert.match(message.text, /резерв.*провайдер/iu);
+    assert.doesNotMatch(message.text, /потоки не запускались/iu);
+    await tick();
+    f.cleaned();
+  });
+}
+
+test('a subscription with missing token counts has no dollar hold even when planning was paid', { timeout: 2000 }, async t => {
+  const { f, group, a, b } = await parallel(t, 16000, [9160, 9160], {}, {
+    selected: { provider: 'zai-54', model: 'glm-5.4' }, spentUsd: 0.001,
+  });
+  f.dispatch(a, 1500);
+  assert.throws(() => f.dispatch(b, 1500), { code: 'proactive_bots/budget_exceeded' });
+  const final = await group.donePromise;
+  assert.equal(final.metrics.totalUsd, 0);
+  assert.equal(final.metrics.usageIncomplete, true);
+  assert.match(final.synthesisSummary, /token counts.*unknown/i);
+  assert.doesNotMatch(final.synthesisSummary, /\$|reserve|provider/i);
+  await tick();
+  f.cleaned();
+});
+
 test('parallel research shares the planner, completed requests and sibling holds before the next dispatch', { timeout: 2000 }, async t => {
-  const { f, group, a, b } = await parallel(t, 16000, [4000, 6000]);
+  const { f, group, a, b } = await parallel(t, 16000, [4000, 6000], {}, { spentUsd: 0.001 });
   f.dispatch(a, 1000);
   f.durable(a, 3, { usage: { inputTokens: 4000, outputTokens: 100 } });
   f.dispatch(b, 1000);
@@ -447,6 +498,8 @@ test('parallel research shares the planner, completed requests and sibling holds
   assert.equal(final.metrics.totalTokensIn, 4000);
   assert.equal(final.metrics.totalTokensOut, 100);
   assert.equal(final.metrics.usageIncomplete, true);
+  assert.match(final.synthesisSummary, /partial token.*reserve.*provider/is);
+  assert.ok(final.synthesisSummary.includes('$' + Number((0.001 + final.metrics.totalUsd).toFixed(6))));
   assert.ok(Math.abs(final.metrics.totalUsd - f.cashGuard.getDailyCashUsd()) < 1e-10);
   await tick();
   f.cleaned();
@@ -520,6 +573,7 @@ test('a committed receipt releases a larger provisional hold for the sibling exa
   assert.equal(final.metrics.usageIncomplete, undefined);
   assert.equal(final.metrics.totalUsd, 0.011);
   assert.equal(f.cashGuard.getDailyCashUsd(), 0.011);
+  assert.doesNotMatch(final.synthesisSummary, /reserve|provider/i);
   await tick();
   f.cleaned();
 });
