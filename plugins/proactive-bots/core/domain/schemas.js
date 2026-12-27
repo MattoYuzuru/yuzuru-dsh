@@ -944,6 +944,7 @@ export function validateRunRecord(raw, { now = new Date() } = {}) {
       totalUsd: raw.metrics?.totalUsd === null || raw.metrics?.totalUsd === undefined
         ? null
         : clamp(raw.metrics.totalUsd, 0, 10_000, 0),
+      ...(raw.metrics?.usageIncomplete === true && { usageIncomplete: true }),
       toolCallCount: clampInt(raw.metrics?.toolCallCount, 0, 10_000, 0),
       durationMs: clampInt(raw.metrics?.durationMs, 0, 86_400_000, 0),
     },

@@ -20,6 +20,7 @@ import { assembleContext, contextLimit, contextOverflow, estimatedText, interact
 import { assignmentContext } from './assignment-context.js';
 import { terminalAccess } from '../trust/terminal-access.js';
 import { readUsage } from '../features/performance.js';
+import { observeNativeUsage } from './native-usage.js';
 import { compactSurfaceText, recoverBarePoll } from '../surfaces/protocol.js';
 import { literalCard } from '../surfaces/intent.js';
 import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js';
@@ -37,6 +38,7 @@ import { answerLocalSurface, isLocalSurfaceCommand } from '../surfaces/local.js'
  *  7. Redaction, Tamper-Evident Audit Logging, Pre-Delivery Re-Check, and `DeliveryEnvelope` emission.
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1717,7 +1719,8 @@ export class BotRunner {
         ? (webRequired && !effectiveDryRun && !blind ? 'proactive-web-research' : 'proactive-readonly')
         : ((isPrime || hasMcp) ? undefined : 'proactive-worker');
 
-      const activationAgentId = `proactive_${runId}`;
+      // DSH persists reserved child ids. Independent activations can reuse a Dots run id.
+      const activationAgentId = `proactive_${randomUUID()}`;
       const agentBotRegistry = this.servicesRef?.agentBotRegistry ?? this.agentBotRegistry ?? null;
       const registeredAgentKeys = [];
       const bindAgentToBot = (agentKey, botId) => {
@@ -1777,6 +1780,7 @@ export class BotRunner {
             guard = { abort: true, reason: mcpDecision?.reason || `mcp_policy_denied:${toolName}` };
           }
         }
+        if (attempt) attempt.toolCallCount = toolCallCount;
         if (!guard.abort && candidateIds.length) {
           progress?.requested(toolName);
           if (isWebRead(toolName, toolArgs)) webRequested = true;
@@ -1804,8 +1808,9 @@ export class BotRunner {
       let disposePreExec = null;
       let disposeToolsGuard = null;
       const executeActivation = async () => {
-        let activation = null, accepted = false, usage;
+        let activation = null, accepted = false;
         const trace = effectiveDryRun ? null : this.servicesRef?.features?.performance?.begin?.(blind ? 'verification' : purpose);
+        const meter = observeNativeUsage(this.ctx, activationAgentId, route, attempt);
         try {
           if (typeof this.ctx?.on === 'function') {
             disposePreExec = this.ctx.on('tools/pre-execute', preExecHandler);
@@ -1828,6 +1833,7 @@ export class BotRunner {
           wallAc.signal.throwIfAborted();
           const pending = Promise.resolve(subagents.startActivation({
             provider: 'spawn',
+            childId: activationAgentId,
             id: activationAgentId,
             sessionId: activationAgentId,
             // Task names are visible outside the conversation. Never put the
@@ -1853,6 +1859,7 @@ export class BotRunner {
           }
           // Register exact spawned child handle IDs immediately BEFORE awaiting `activation.result`!
           const spawnedIds = [activation?.childId, activation?.sessionId, activation?.agent?.id].filter(Boolean);
+          meter.bind(spawnedIds.find(id => id !== parent.id && id !== parent.session?.id && id !== runId));
           for (const childKey of spawnedIds) {
             bindAgentToBot(childKey, bot.id);
             if (!scopedIdSet.has(childKey)) {
@@ -1865,6 +1872,7 @@ export class BotRunner {
           }
           const completion = activation?.result ?? activation?.wait?.();
           const result = await awaitWithSignal(completion, effectiveDryRun ? signal : wallAc.signal);
+          const receipt = meter.finish(result?.usage);
           // M10: Treat activation error/ok:false/failed status explicitly as a failed run!
           signal?.throwIfAborted();
           if (wallAc.signal.aborted && !(effectiveDryRun && wallAc.signal.reason instanceof PolicyDeniedError)) {
@@ -1875,13 +1883,9 @@ export class BotRunner {
           }
           const rawText = extractTextFromContentBlocks(result?.output)
             || String(result?.text ?? result?.summary ?? '').trim();
-          usage = result?.usage;
-          const { input: tokensIn, output: tokensOut, cached } = readUsage(usage);
-          const reported = usage?.costUsd ?? estimateStepUsd(route, tokensIn, tokensOut, null, cached);
-          if (attempt && (tokensIn || tokensOut || reported > 0)) Object.assign(attempt, { tokensIn, tokensOut, costUsd: reported });
           rejectEmptyNotice(route, rawText);
           if (hasToolFrame(rawText, { allowJson: rawJson })) {
-            return new RejectedToolFrame(route, rawText, tokensIn || packed.input, tokensOut, usage?.costUsd, toolCallCount, cached);
+            return Object.assign(new RejectedToolFrame(route, '', 0, 0, 0, toolCallCount), receipt);
           }
           // The assignment parser validates the exact payload after usage settlement.
           const text = assignmentStep ? rawText : rawJson ? checkedJson(rawText) : stripLeakedControlJson(rawText);
@@ -1889,13 +1893,10 @@ export class BotRunner {
             throw new Error('Subagent returned empty output');
           }
           accepted = true;
-          const costUsd = reported;
           return {
             summary: text.slice(0, 280),
             bodyMarkdown: text,
-            tokensIn,
-            tokensOut,
-            costUsd,
+            ...receipt,
             tainted: Boolean(result?.tainted || runtimeTainted),
             webRequested,
             ...(result?.rawEvidence ? { rawEvidence: result.rawEvidence } : {}),
@@ -1903,7 +1904,9 @@ export class BotRunner {
             abortedByLoopBreaker: false,
           };
         } finally {
-          trace?.end({ ok: accepted, usage, effort: route.reasoningEffort, clipped: packed.clipped });
+          // A cancelled DSH child may still publish its last attempt while
+          // stopping. Keep both policy guards and accounting until it stops.
+          try { await activation?.dispose?.(); } catch {}
           if (typeof disposeToolsGuard === 'function') {
             try { disposeToolsGuard(); } catch {}
           } else if (disposeToolsGuard && typeof disposeToolsGuard.dispose === 'function') {
@@ -1924,7 +1927,8 @@ export class BotRunner {
               if (agentBotRegistry.get(key) === bot.id) agentBotRegistry.delete(key);
             }
           }
-          try { await activation?.dispose?.(); } catch {}
+          const usage = meter.dispose();
+          trace?.end({ ok: accepted, usage, effort: route.reasoningEffort, clipped: packed.clipped });
         }
       };
 
@@ -2242,15 +2246,17 @@ export class BotRunner {
     const fastAttempt = {};
     const attemptUsage = worker => {
       const total = field => (fastAttempt[field] ?? 0) + (worker?.[field] ?? 0);
-      if (!total('costUsd') && !total('tokensIn') && !total('tokensOut')) return null;
+      if (!worker?.usageIncomplete && !total('costUsd') && !total('tokensIn') && !total('tokensOut')) return null;
       return { totalTokensIn: total('tokensIn'), totalTokensOut: total('tokensOut'),
-        totalUsd: total('costUsd'), toolCallCount: 0, durationMs: Date.now() - startMs };
+        totalUsd: total('costUsd'), toolCallCount: worker?.toolCallCount ?? 0, durationMs: Date.now() - startMs,
+        ...(worker?.usageIncomplete && { usageIncomplete: true }) };
     };
     const failToolFrame = (receipt, previous) => {
       failureUsage = {
         totalTokensIn: receipt.tokensIn + (previous?.tokensIn ?? 0),
         totalTokensOut: receipt.tokensOut + (previous?.tokensOut ?? 0),
         totalUsd: receipt.costUsd + (previous?.costUsd ?? 0),
+        ...(receipt.usageIncomplete && { usageIncomplete: true }),
         toolCallCount: receipt.toolCallCount, durationMs: Date.now() - startMs,
       };
       throw new Error(receipt.error);
@@ -2695,6 +2701,7 @@ export class BotRunner {
                 totalTokensIn: (beat1.tokensIn ?? 0) + (metrics.totalTokensIn ?? 0),
                 totalTokensOut: (beat1.tokensOut ?? 0) + (metrics.totalTokensOut ?? 0),
                 totalUsd: (beat1.costUsd ?? 0) + (metrics.totalUsd ?? 0),
+                ...(metrics.usageIncomplete && { usageIncomplete: true }),
                 toolCallCount: metrics.toolCallCount ?? 0, durationMs: Date.now() - startMs,
               },
             });
@@ -3038,7 +3045,7 @@ export class BotRunner {
       if (isDirectUser && !selection && !screenShare && wantsRawJson(prompt)) checkedJson(scrubbedBody);
       const finalCostUsd = Number(execResult.costUsd) > 0
         ? Number(execResult.costUsd)
-        : estimateStepUsd(executionRoute, execResult.tokensIn ?? 0, execResult.tokensOut ?? 0);
+        : estimateStepUsd(executionRoute, execResult.tokensIn ?? 0, execResult.tokensOut ?? 0, null, execResult.cacheReadTokens);
 
       settleCashGuard(this.cashGuard, {
         reservationId: preStep.reservationId,
@@ -3052,6 +3059,7 @@ export class BotRunner {
         totalTokensIn: (execResult.tokensIn ?? 0) + (beat1?.tokensIn ?? 0),
         totalTokensOut: (execResult.tokensOut ?? 0) + (beat1?.tokensOut ?? 0),
         totalUsd: finalCostUsd + (beat1?.costUsd ?? 0), toolCallCount: execResult.toolCallCount ?? 0,
+        ...(execResult.usageIncomplete && { usageIncomplete: true }),
         durationMs: Date.now() - startMs,
       };
       // A tool request is not proof of success. With no observed request at all,
@@ -3125,6 +3133,7 @@ export class BotRunner {
           totalTokensIn: (execResult.tokensIn ?? 0) + (beat1?.tokensIn ?? 0),
           totalTokensOut: (execResult.tokensOut ?? 0) + (beat1?.tokensOut ?? 0),
           totalUsd: finalCostUsd + (beat1?.costUsd ?? 0),
+          ...(execResult.usageIncomplete && { usageIncomplete: true }),
           toolCallCount: execResult.toolCallCount ?? 0,
           durationMs: Date.now() - startMs,
         },
