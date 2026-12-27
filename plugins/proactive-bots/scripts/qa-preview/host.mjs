@@ -79,6 +79,7 @@ const ctx = {
 const runtime = await createProactiveBotsRuntime(ctx, {
   dataDir, skipDefaultPrimeBootstrap: process.argv.includes('--empty'),
 }, {
+  ...(process.argv.includes('--alert-preview') ? { clock: () => new Date('2026-03-08T10:00:00Z') } : {}),
   env: {}, dbPath: ':memory:', forensicJsonlPath: null,
   fetchImpl: async () => { throw new Error('Offline preview'); },
 });

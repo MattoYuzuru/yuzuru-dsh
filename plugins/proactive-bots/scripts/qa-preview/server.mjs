@@ -13,6 +13,9 @@
  * disposable store. It simulates engine availability, never calls TTS.
  * Add --questions for a questionnaire, --english for English fixture data.
  * --history-proof seeds a picnic chat and simulates its local excerpt lookup.
+ * --alert-preview seeds one scheduling conflict at a frozen time. Open the
+ * chat, then switch Dots to check the anonymous Today indicator. Restart
+ * the preview to replay a warning after dismissing it.
  * ?view=today, ?view=presets and ?section=surfaces open the named screen.
  * ?compact=320&measure reports actual panel width and horizontal overflow
  * in a browser. Use any integer pane width from 280 to 740.
@@ -52,11 +55,35 @@ async function seedHistory() {
 }
 const history = process.argv.includes('--history-proof') ? await seedHistory() : null;
 
+const alertPreview = process.argv.includes('--alert-preview');
+const initiativePosts = new Set(['set_style', 'set_alerts', 'claim_alert', 'snooze_alert', 'hide', 'restore']);
+if (alertPreview) {
+  const botId = 'bot_prime';
+  const tr = (en, ru) => process.argv.includes('--english') ? en : ru;
+  if (!await runtime.repository.getBot(botId)) throw Error('Use --alert-preview without --empty');
+  await runtime.repository.saveBot({ id: 'preview_other', status: 'active', name: tr('Notes', 'Заметки') });
+  const after = hours => new Date(+runtime.clock() + hours * 3_600_000).toISOString();
+  const post = body => runtime.features.autonomy.handle({ method: 'POST', body: { botId, ...body } });
+  // The clock never reaches the first scheduled run. This exercises the
+  // actual assignment and alert handlers without contacting any provider.
+  await post({
+    area: 'assignments', action: 'create', activate: true,
+    title: tr('Plan a day trip', 'Подготовиться к поездке'),
+    objective: tr('Prepare a packing list and a plan for the day.', 'Составить список вещей и план на день.'),
+    successCriteria: [tr('Packing list', 'Список вещей'), tr('Route', 'Маршрут'), tr('Plan for the day', 'План на день')],
+    startAt: after(1), deadlineAt: after(4.5), cadenceMinutes: 120,
+  });
+  for (const change of [{ action: 'set_style', style: 'balanced' }, { action: 'set_alerts', enabled: true }]) {
+    const result = await runtime.features.autonomy.handle({ method: 'GET', query: new URLSearchParams({ area: 'initiative', botId }) });
+    await post({ area: 'initiative', version: result.profiles[0].version, ...change });
+  }
+}
+
 const allowedPosts = new Set(['routing', 'attachments', 'bots', 'onboarding', 'call/start', 'call/control', 'surfaces', 'templates', 'dive', 'remote', 'autonomy', 'settings']);
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dots · QA</title><link rel="stylesheet" href="/shell.css"><div id="app"></div><script src="/shell.js"></script><script src="/client.js"></script></html>';
 const files = new Map([
   ['/', ['text/html', html]], ['/shell.css', ['text/css', style]],
-  ['/shell.js', ['text/javascript', shellBundle]],
+  ['/shell.js', ['text/javascript', (alertPreview ? 'Date.now = () => ' + (+runtime.clock()) + ';\n' : '') + shellBundle]],
 ]);
 const server = createServer(async (req, res) => {
   const end = (status, type, body) => {
@@ -133,7 +160,9 @@ const server = createServer(async (req, res) => {
             ok: true, excerpts: expired ? [] : history.excerpts, omitted: 0, expired,
           }));
         }
-        if (area !== 'assignments' || !(action === 'excerpt' ||
+        if (alertPreview && area === 'initiative') {
+          if (input.botId !== 'bot_prime' || !initiativePosts.has(action)) return error(403);
+        } else if (area !== 'assignments' || !(action === 'excerpt' ||
           (action === 'create' && chatDraft === true))) return error(403);
       }
       // Exercise temporary transfer through the offline provider only. Never
