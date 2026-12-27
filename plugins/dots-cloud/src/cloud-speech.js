@@ -103,7 +103,9 @@ export async function transcribeLocally(config, media, signal) {
     ], child)
     combined.throwIfAborted()
     if (!transcript || transcript.includes('\u0000')) throw error()
-    return transcript.slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '')
+    // The child output is already bounded to 48 KiB. Check the entire speech
+    // for a privacy request in the adapter before clipping the chat excerpt.
+    return transcript
   } catch (cause) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
     if (deadline.aborted) throw error('timeout')

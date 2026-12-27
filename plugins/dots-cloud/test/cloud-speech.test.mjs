@@ -122,3 +122,34 @@ test "$size" -gt 30000 && test "$size" -lt 34000 || exit 1
   assert.equal(await transcribeLocally(config, note), 'Пример расшифровки')
   await assert.rejects(transcribeLocally(config, { ...media, bytes: synth(182, 'ogg', 'libopus') }), { code: 'media' })
 })
+
+test('Local voice and video opt out on the complete recognition before the model excerpt and history lookup', async t => {
+  const localSpeech = fixture(t, `printf 'Вопрос о цене. '
+printf '%012100d' 0 | tr '0' 'x'
+printf ' Без… па́мяти, пожалуйста.'`)
+  const config = { telegramRemote: {
+    ownerId: '111', enabled: true, routeIds: ['text'], localSpeech,
+  } }
+  const requests = []
+  const llmClient = {
+    selectRoutes: () => [{ id: 'text', model: 'chat', tier: 'cash' }],
+    completeRemote: async request => { requests.push(request); return 'Получил' },
+  }
+  const app = createDotsCloudServer({ config, vault: new VaultBroker(), llmClient })
+  t.after(() => app.close())
+  const adapter = createCloudAdapter({ ...app, config })
+  const selected = { botId: 'cloud', channelId: 'pair', modelId: 'text' }
+  await adapter.ask({ ...selected, text: 'Начальный обмен' })
+  const before = await adapter.history(selected)
+  for (const recording of [media, { kind: 'video_note', bytes: Buffer.from('0000ftyp-fake'), duration: 1, mime: 'video/mp4' }]) {
+    const reply = await adapter.ask({ ...selected, media: recording })
+    assert.equal(reply.saved, false)
+    assert.match(reply.mediaNote, /Без памяти/)
+    assert.equal(reply.transcript.length, 12000)
+    assert.match(reply.transcript, /^Вопрос о цене/)
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Начальный обмен|пожалуйста|fake/)
+    assert.deepEqual(await adapter.history(selected), before)
+    cleaned(localSpeech)
+  }
+  assert.equal(requests.length, 3)
+})

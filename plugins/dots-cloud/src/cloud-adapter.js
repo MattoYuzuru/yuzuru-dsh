@@ -236,8 +236,11 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
             : await llmClient.completeRemote({ ...request, routeId, audio: media })
           // Check before truncating a long transcript. An opt-out at the end
           // of a recording still applies to the whole turn.
-          bypass ||= shouldBypassMemory(speech)
-          skip ||= shouldSkipMemory(speech)
+          // Recognizers insert punctuation at pauses and may retain stress
+          // marks. Normalize only for privacy detection, never the transcript.
+          const spoken = speech.replaceAll('\u0301', '').replace(/[.,!?…:;—–]+/gu, ' ')
+          bypass ||= shouldBypassMemory(speech) || shouldBypassMemory(spoken)
+          skip ||= bypass || shouldSkipMemory(speech) || shouldSkipMemory(spoken)
           transcript = limit(clean(speech), 12000)
           onStage?.('prepared')
         }
