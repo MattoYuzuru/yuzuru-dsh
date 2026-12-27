@@ -529,6 +529,13 @@
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
+      const tryGuide = className => !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle'
+        ? h('button', {
+            type: 'button', className: className + ' dots-open-try',
+            onClick: () => { setMoreOpen(false); store.setActiveView('today', { view: 'try' }); },
+          }, className === 'dots-menu-item' && h(SmallIcon, { kind: 'compass', size: 14 }),
+            dotsText(t, 'What to try in 0.4', 'Что попробовать в 0.4'))
+        : null;
 
       // Restore before the first paint. A passive effect could clear a menu
       // just opened by the owner, or briefly show another chat's draft.
@@ -554,6 +561,8 @@
         followsLatest.current = true;
         setShowLatest(false);
         if (savedDraft) store.setBotDraft(currentBotId, { text: '', attachments: nextAtts });
+        const target = store.state.dotsTodayFocus;
+        if (nextText && target?.view === 'try-draft' && target.id === currentBotId) inputRef.current?.focus();
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
           if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && store.state.bots.some(b => b.id === currentBotId)) {
@@ -1175,6 +1184,7 @@
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openDotsSettings(); },
                     }, h(SmallIcon, { kind: 'sliders', size: 14 }), dotsText(t, 'Dots settings', 'Настройки Dots')),
+                    tryGuide('dots-menu-item'),
                     !isPaused ? h('button', {
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); void store.toggleKillSwitch('pause_bot', bot.id); },
@@ -1250,7 +1260,8 @@
                     h(SettingsMarkdown, { text: dotsEmptyChatDescription(bot, manifest, snap.templates, t), t })),
                   isPrime
                     ? h('div', { className: 'dots-suggestion-row', style: { justifyContent: 'center', marginTop: 8 } },
-                        ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2'), t('chat.primeSuggestion3')].map((sug, i) =>
+                        tryGuide('dots-suggestion-chip'),
+                        ...[t('chat.primeSuggestion1'), t('chat.primeSuggestion2')].map((sug, i) =>
                           h('button', {
                             key: i,
                             type: 'button',
@@ -1372,6 +1383,8 @@
                       surface ? h(DotsSurfaceCard, { key: m.id, store, t, botId: bot.id, messageId: m.id,
                         surface: { ...surface, submitted: submittedSurfaces.get(m.id) },
                       }) : null,
+                      isPrime && m.role === 'assistant' && m.metadata?.kind === 'onboarding_welcome' && m.metadata.onboarding
+                        ? tryGuide('dots-suggestion-chip') : null,
                       h('div', { className: 'dots-msg-foot' },
                         m.metadata?.source === 'voice_note' ? h('span', { title: t('panel.callLabel') }, h(SmallIcon, { kind: 'phone', size: 11 })) : null,
                         isPinned ? h('span', { className: 'dots-msg-pinned-mark', 'aria-hidden': 'true' }, h(SmallIcon, { kind: 'pin', size: 11 })) : null,

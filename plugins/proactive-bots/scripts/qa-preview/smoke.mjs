@@ -7,6 +7,7 @@
  * node scripts/qa-preview/smoke.mjs /path/to/temporary/dependency-directory
  * Append --surfaces for forms, Today and presets, or --all-tracks for an
  * integrated checkout. Add --commands to exercise the local command route.
+ * Run --empty [--english] separately for the onboarding-to-guide route.
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -220,15 +221,26 @@ async function exerciseSettings(lang) {
 }
 
 try {
-  await exerciseSettings('ru');
-  await exerciseSettings('en');
-  await exerciseChat();
-  await exerciseRefresh();
-  await exerciseReminder();
-  if (process.argv.includes('--surfaces') || process.argv.includes('--all-tracks') || process.argv.includes('--commands')) {
-    const { exerciseInteractive } = await import('./interactive.mjs');
-    await exerciseInteractive({ plugin, runtime, stats, requests, mount, until, countProviderCalls,
-      full: process.argv.includes('--all-tracks'), commands: process.argv.includes('--commands') });
+  if (process.argv.includes('--empty')) {
+    const { exerciseOnboardingGuide } = await import('./try-guide.mjs');
+    await exerciseOnboardingGuide({ stats, mount, until, countProviderCalls, requests,
+      lang: process.argv.includes('--english') ? 'en' : 'ru' });
+  } else {
+    const full = process.argv.includes('--all-tracks');
+    const commands = process.argv.includes('--commands');
+    if (full && !process.argv.includes('--gallery')) {
+      const { exerciseGuide } = await import('./try-guide.mjs');
+      await exerciseGuide({ stats, mount, until, countProviderCalls, requests });
+    }
+    await exerciseSettings('ru');
+    await exerciseSettings('en');
+    await exerciseChat();
+    await exerciseRefresh();
+    await exerciseReminder();
+    if (process.argv.includes('--surfaces') || full || commands) {
+      const { exerciseInteractive } = await import('./interactive.mjs');
+      await exerciseInteractive({ plugin, runtime, stats, requests, mount, until, countProviderCalls, full, commands });
+    }
   }
   assert.deepEqual(fatal, []);
   assert.deepEqual(requests.filter(r => r.status >= 400), []);
