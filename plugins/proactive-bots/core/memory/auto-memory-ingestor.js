@@ -11,6 +11,7 @@
 import { ValidationError } from '../shared/errors.js';
 import { propagateTaint } from './dendrem-service.js';
 import { observeDreamTurn } from './dream-patterns.js';
+import { hasBorrowedSpeech } from './attribution.js';
 import { buildRecallBlock, unavailableRecall } from './recall-engine.js';
 import { autoEntityId, extractUserFacts, shouldBypassMemory, shouldSkipMemory } from './fact-extractor.js';
 import { recordEvidence, retireMemory } from './memory-lineage.js';
@@ -261,9 +262,10 @@ export class AutoMemoryIngestor {
     const hasExplicitFacts = Array.isArray(extractedFacts) && extractedFacts.length > 0;
     // Lack of a source-taint signal is not proof of authorship. Keep the
     // caller's explicit denial through storage, restart and digest creation.
-    const unverifiedSpeaker = source === 'user_chat' && trustedUserText === false;
+    const unverifiedSpeaker = source === 'user_chat' && (trustedUserText === false || hasBorrowedSpeech(userClean));
     if (unverifiedSpeaker) tainted = true;
-    const isUserOrigin = source === 'user_chat' && (trustedUserText ?? !tainted) === true && Boolean(userClean);
+    const isUserOrigin = source === 'user_chat' && !unverifiedSpeaker
+      && (trustedUserText ?? !tainted) === true && Boolean(userClean);
     const cueKey = this._cueKey(botId, runId, route);
     const prepared = this._preparedCues.get(cueKey);
     const deliveredEdgeIds = runId ? prepared?.prospectiveEdgeIds ?? [] : undefined;

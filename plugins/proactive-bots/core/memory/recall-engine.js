@@ -3,6 +3,7 @@
  * but a vector collision, recency or importance alone cannot establish relevance.
  */
 import { dreamHints } from './dream-patterns.js';
+import { hasBorrowedSpeech } from './attribution.js';
 import { shouldBypassMemory } from './fact-extractor.js';
 import { deadlineSlot, requestedDeadline } from './named-deadline.js';
 import { aboutOwner, ownerObservations, contextualQuestion, rankEvidence, recallsAdvice, priorSpeech,
@@ -273,10 +274,13 @@ function evidence(item, intent, summaryDay = null) {
       || !intent.attributes.has(item.relation)
       || (item.relation !== 'diet_is' && !FOOD_PREFERENCE.test(normalize(item.summaryText))))) return;
   let content = item.summaryText ?? item.content;
-  if (graph && intent.owner && item.relation === 'stated_fact' && !ownerObservations(content)) return;
+  if (graph && intent.owner && item.relation === 'stated_fact'
+      && (!['ent_user_self', 'ent_user', 'owner', 'user'].includes(item.fromEntityId)
+        || hasBorrowedSpeech(content) || !ownerObservations(content))) return;
   // Generated episodes contain both sides of a turn. An assistant answer or a
   // question about a fact is not evidence that the user asserted that fact.
   const chat = episode && /^\[[^\]]+\] \(([^)]+)\)\n/u.exec(content);
+  if (!chat && episode && tags.includes('conversation_turn') && !intent.history) return;
   // Keep the distinction after reload, also for older tainted turns with
   // no speaker metadata. Voice transcription is not proof of authorship.
   if (!intent.history && tainted && (chat || summaryDay || (intent.owner && episode) || tags.includes('conversation_turn')
@@ -285,6 +289,10 @@ function evidence(item, intent, summaryDay = null) {
   let context;
   let user = chat && content.match(/^User: (.+)$/mu)?.[1];
   const assistant = !intent.speech && chat && content.match(/^Dot: (.+)$/mu)?.[1];
+  // Old chat records can predate speaker validation. An embedded transcript
+  // is history only, never an assertion or a correction by the owner.
+  const pasted = user && hasBorrowedSpeech(user);
+  if (pasted && (!intent.history || intent.speech)) return;
   if (intent.advice && (chat ? !assistant || chat[1] !== 'user_chat' : tainted || !episode)) return;
   if (intent.speech) {
     if (!user || chat[1] !== 'user_chat' || tainted) return;
@@ -343,7 +351,7 @@ function evidence(item, intent, summaryDay = null) {
   // which the prefix was removed. It must not reintroduce the old value.
   const stated = graph && item.relation === 'stated_fact' && item.fromEntityId === 'ent_user_self'
     && item.trustTier === 'T0_USER_EXPLICIT' && source === 'user_chat';
-  const userObservation = Boolean(!tainted && (typed || stated));
+  const userObservation = Boolean(!tainted && !pasted && (typed || stated));
   const change = userObservation && intent.updates ? statedChange(typed ? user : content) : null;
   let ownerTerms;
   if (userObservation && matches.length >= 2 && (intent.updates?.current || intent.updates?.present)) {
@@ -360,7 +368,7 @@ function evidence(item, intent, summaryDay = null) {
   const width = intent.narrow && chat ? 208 : 360;
   let value = excerpt(content, matches, width);
   if (chat && intent.history) {
-    const role = tainted ? 'Unverified speaker: ' : 'User: ';
+    const role = tainted || pasted ? 'Unverified speaker: ' : 'User: ';
     const lines = (a, b) => [a && role + a, b && 'Dot: ' + b].filter(Boolean).join(' ');
     const portions = (total, initial) => {
       const question = user && assistant ? Math.min(user.length, Math.max(initial, total - assistant.length))
@@ -456,6 +464,16 @@ function candidates(ingestor, requester, local, intent, now) {
       if (edge.relation === 'commitment' && activeCommitments && !activeCommitments.has(edge.id)) continue;
       if (!permitted(edge, requester, local, now) || !ingestor.dendrem.canRead(requester, edge)) continue;
       if (requester.lifeGraphReadSlices?.length === 0 && edge.compartment !== 'PUBLIC') continue;
+      // Older versions could extract a middle sentence of a pasted dialogue.
+      // A linked chat must not lend that third party the owner's authority.
+      // The independent lifetime of a graph fact can exceed chat retention.
+      if (source?.sourceKind === 'user_chat' && source.botId === botId && source.episodicId) {
+        const origin = ingestor.sqliteStore?.getBotMemoryRaw?.(source.episodicId, { botId });
+        if (origin && (origin.botId !== botId || origin.sourceRunId !== source.runId
+            || propagateTaint([origin]) || (!local && (origin.syncPolicy === 'mac_only' || origin.compartment === 'CONFIDENTIAL_NDA'))
+            || !allowedCompartments.includes(origin.compartment)
+            || hasBorrowedSpeech(origin.content?.match(/^User: (.+)$/mu)?.[1]))) continue;
+      }
       const row = evidence({ ...edge, summaryText: scrub(ingestor, edge.summaryText) }, intent);
       if (row) rows.set('edge:' + edge.id, row);
     }

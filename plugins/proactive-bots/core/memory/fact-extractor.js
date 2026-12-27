@@ -1,4 +1,5 @@
 import { deadlineSlot } from './named-deadline.js';
+import { hasBorrowedSpeech } from './attribution.js';
 import { extractReminderFacts } from '../governor/contextual-reminders.js';
 import { sha256Hex } from '../shared/hash.js';
 
@@ -45,7 +46,7 @@ function fact(relation, kind, value, summaryText, domainSlice = 'personal') {
 }
 
 export function extractUserFacts(text) {
-  if (shouldSkipMemory(text) || /[\x60<>]|(?:^|\n)\s*>/u.test(text)) return [];
+  if (shouldSkipMemory(text) || hasBorrowedSpeech(text) || /[\x60<>]/u.test(text)) return [];
   const facts = new Map();
   function add(record) {
     // Repeating the first value after a correction is still the latest

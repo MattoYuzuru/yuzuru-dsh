@@ -2,7 +2,7 @@
 // compute corpus frequencies over a broader set of bots, slices or routes.
 const OTHER_SUBJECT = /^(?:(?:he|she|they|он|она|они)\s|(?:my|мой|моя|наш|наша)\s+(?:friend|sister|brother|colleague|coworker|partner|manager|друг|подруга|брат|сестра|коллега|партнер)(?!\p{L})|[\p{L}-]+(?:['’]s|\s+(?:has|uses|owns|bought|wears|chose|prefers|любит|использует|купил[аи]?|носит|выбрал[аи]?|предпочитает))(?!\p{L}))/iu;
 const SELF_SUBJECT = /^(?:i|we|я|мы)(?!\p{L})/iu;
-const OWNS = /(?:^|[^\p{L}])(?:my|mine|i|я|меня|мо(?:й|я|е|и|его|ему|ей|ю|их|им|ем|ими))(?!\p{L})/u;
+const OWNS = /(?:^|[^\p{L}])(?:my|mine|i|we|our|ours|я|меня|мы|нас|нам|наш(?:а|е|и|у|ей|им|их|его|ему|ем|ими)?|мо(?:й|я|е|и|его|ему|ей|ю|их|им|ем|ими))(?!\p{L})/u;
 const THIRD = /(?:['’]s|\b(?:friend|sister|brother|colleague|coworker|partner|manager|his|her|their)\b|(?:друг|подруг|брат|сестр|коллег|партнер)[а-я]*)/u;
 const UNCERTAIN = /[\d"'«»“”<>\x60]|(?:^|[^\p{L}])(?:not|instead|maybe|perhaps|or|if|actually|не|вместо|или|может|если|ли)(?!\p{L})/iu;
 const DESCRIPTORS = new Set(('size price cost amount many much times number name color colour kind type ' +
