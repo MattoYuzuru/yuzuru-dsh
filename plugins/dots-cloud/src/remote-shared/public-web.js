@@ -28,6 +28,22 @@ export function sourceLink(value) {
   } catch { return null; }
 }
 
+// Optional, explicitly separated plain question for one /browse URL.
+// This field is for the answer model only. Never concatenate it into a URL.
+export function validPageQuestion(value) {
+  return typeof value === 'string' && value === value.trim() && value.length <= 384 &&
+    value.isWellFormed() && /[\p{L}\p{N}]/u.test(value) && !sensitive.test(value) && !hidden.test(value) &&
+    !/[|\\/<>\x7f-\x9f\u200b-\u200f\u2028\u2029@]|(?:\d[ ().-]?){13,}|(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,}|(?:api[_ -]?key|authorization|access[_ -]?token|bearer|password|cookie|парол[ья]|токен)\s*[:= ]\s*\S+/iu.test(value);
+}
+
+export function pageRequest(argument) {
+  if (typeof argument !== 'string') return null;
+  const [value, question, extra] = argument.split(/ +\| +|\n/u);
+  if (extra != null || value.includes('|') || !sourceLink(value) ||
+      (question != null && !validPageQuestion(question))) return null;
+  return { kind: 'browse', value, ...(question != null && { question }) };
+}
+
 export function webIntent(text, command) {
   let kind, value;
   if (command) {

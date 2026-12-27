@@ -3,7 +3,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
-import { sourceLink, webIntent } from './public-web.js';
+import { pageRequest, webIntent } from './public-web.js';
 import { isCarryExit, telegramCarry } from './carry-telegram.js';
 import { isProjectPacket, projectResult } from './carry.js';
 import { choiceCommand, telegramChoices } from './choices.js';
@@ -643,14 +643,15 @@ export class TelegramRemote {
     // Browser access has no natural-language aliases, attachment captions,
     // callback actions or fallback to another web provider.
     const browse = action === 'browse' || /^\/browse(?:@\w+)?(?:\s|$)/i.test(raw);
+    const page = browse && pageRequest(argument);
     if (browse) {
       if (this.mode !== 'cloud' || this.adapter?.browseEnabled !== true) {
         return this.#show({ action: 'help', notice: problem('browser_disabled') });
       }
       if (action !== 'browse' || !direct || raw !== text || msg.document || msg.audio || msg.video || msg.animation ||
-        msg.caption || !sourceLink(argument)) return this.#show({ action: 'help', notice: problem('browser_input') });
+        msg.caption || !page) return this.#show({ action: 'help', notice: problem('browser_input') });
     }
-    const web = browse ? { kind: 'browse', value: argument } : direct ? webIntent(text, command) : null;
+    const web = browse ? page : direct ? webIntent(text, command) : null;
     if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
     if (!web && direct && text.startsWith('/')) {
       if (!this.#commands().some(row => row.command === action)) return this.#command({ action: 'help' });

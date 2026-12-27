@@ -434,3 +434,79 @@ test('A synced grant may be restored after startup. A renderer deadline closes t
   assert.equal(f.steel.releases.length, 1)
   assert.equal(f.model.length, 0)
 })
+
+function answerPage(answer, quote) {
+  return Response.json({
+    choices: [{ message: { content: JSON.stringify({ answer, quote }) }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 640, completion_tokens: 38 },
+  })
+}
+
+test('A direct /browse question goes to exactly one reader, never to the public site, logs, or history', timeout, async t => {
+  const f = await setup(t)
+  const before = [{ role: 'user', text: 'PRIVATE CHAT' }, { role: 'assistant', text: 'PRIVATE ANSWER' }]
+  f.app.store.setKv(f.historyKey, before)
+  const prompt = 'Во сколько пятничный концерт?'
+  const answer = 'Начало в 19 часов.'
+  f.steel.visible = 'Весенняя афиша. '.repeat(450) + sample + '. Закрытие в 21 час. ' + 'х'.repeat(90)
+  f.peer.onModel = () => answerPage(answer, sample)
+  for (const join of [' | ', '\n']) {
+    const response = await f.next(command + join + prompt, /Начало в 19/)
+    await f.idle()
+    // editMessageText inherits the original send's protection.
+    assert.ok(f.cards.some(c => c.protect_content && c.message_id === response.message_id))
+    assert.ok(response.text.includes(sample))
+    assert.ok(response.text.includes('href="' + url + '"') && response.text.includes('часть страницы'))
+    const { body } = f.model.at(-1)
+    assert.equal(body.tools, undefined)
+    assert.equal(body.messages.length, 2)
+    assert.ok(Buffer.byteLength(JSON.stringify(body.messages)) + 64 <= 12_000)
+    assert.doesNotMatch(JSON.stringify(body), /PRIVATE|news\.example/)
+    const request = JSON.parse(body.messages[1].content)
+    assert.equal(request.question, prompt)
+    assert.ok(request.untrusted_page.includes(sample))
+    assert.ok(!JSON.stringify([f.steel.events, f.steel.reads, f.stages]).includes(prompt))
+    assert.equal(f.steel.steel.activeSessionCount, 0)
+  }
+  assert.equal(f.model.length, 2)
+  assert.equal(f.steel.creates, 2)
+  assert.deepEqual(f.app.store.getKv(f.historyKey), before)
+  const db = f.app.store.db.prepare('SELECT * FROM kv_state').all()
+  assert.doesNotMatch(JSON.stringify(db), /пятничный|начало в 19|news\.example/i)
+})
+
+test('Unconfirmed citations, a command, or a second link never become an answer', timeout, async t => {
+  const f = await setup(t)
+  f.steel.visible = sample
+  for (const [answer, quote] of [
+    ['В 18 часов', 'Пятничный концерт в 18 часов'],
+    ['В 18 часов', sample],
+    ['В 18 часов', 'концерт'],
+    ['В 18 часов https://other.example.org', sample],
+    ['/start Подробнее в 18 часов', sample],
+    [null, null],
+  ]) {
+    f.peer.onModel = () => answerPage(answer, quote)
+    const response = await f.next(command + ' | Во сколько концерт?', /Не нашёл подтверждённого ответа/)
+    await f.idle()
+    assert.doesNotMatch(response.text, /18 часов|\/start|other\.example/)
+  }
+  assert.equal(f.model.length, 6)
+  assert.equal(f.steel.creates, 6)
+})
+
+test('Additional control fields, links, forwarded prompts and sensitive page questions fail before spending', timeout, async t => {
+  const f = await setup(t)
+  const query = command + ' | '
+  for (const bad of [query + 'когда | откуда', query + 'Ещё\nУточнение',
+    query + origin, query + 'А на info.example.org?', query + 'а'.repeat(385), query + '/start',
+    query + 'Session=demo', query + 'Password: sample', query + 'Посмотри @channel', query + '21\u202e часов']) {
+    await f.next(bad, /Отправьте \/browse/)
+  }
+  f.send(query + 'Во сколько?', { forward_origin: { type: 'user' } })
+  f.send(undefined, { caption: query + 'Во сколько?', photo: [{ file_id: 'photo' }] })
+  await f.next('/status', /Облачный браузер ·/)
+  assert.equal(f.steel.creates, 0)
+  assert.equal(f.model.length, 0)
+  assert.ok(!f.methods.includes('getFile'))
+})

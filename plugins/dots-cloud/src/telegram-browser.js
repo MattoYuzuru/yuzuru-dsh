@@ -5,6 +5,7 @@ import { validateWeb } from './deepseek-web.js'
 import { quote } from './project-plan.js'
 import { sourceLink } from './remote-shared/public-web.js'
 import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
+import { pageQuestion } from './browser-question.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
 
 const fail = code => { throw Object.assign(new Error(code), { code }) }
@@ -36,10 +37,11 @@ function summaryMessages(text) {
   // only bounded plain text, with no executable actions or generated links.
   let page = withoutGeneratedLinks(text).replace(/\s+/gu, ' ').trim()
   if (!page) fail('browser_read_failed')
+  const original = page
   const messages = [{ role: 'system', content: system }, { role: 'user' }]
   while (page) {
     messages[1].content = JSON.stringify({ request: 'Краткое содержание страницы', untrusted_page: page })
-    if (Buffer.byteLength(JSON.stringify(messages)) + 64 <= 12_000) return messages
+    if (Buffer.byteLength(JSON.stringify(messages)) + 64 <= 12_000) return { messages, partial: page !== original }
     page = page.slice(0, Math.floor(page.length * 0.9)).replace(/[\uD800-\uDBFF]$/, '')
   }
   fail('browser_read_failed')
@@ -85,7 +87,7 @@ export function createTelegramBrowser({ config, store, runner, llmClient, redact
       return grant(botId).allowedDomains
     } catch { return [] }
   }
-  async function read({ botId, modelId, url, signal, onStage, onProgress }) {
+  async function read({ botId, modelId, url, question, signal, onStage, onProgress }) {
     const stop = runner.atc.stopSignal
     const price = pricing(modelId)
     const maxInput = 12_000, maxTokens = 1024
@@ -116,9 +118,13 @@ export function createTelegramBrowser({ config, store, runner, llmClient, redact
       const error = result?.body?.error
       fail(['browser_busy', 'browser_timeout', 'browser_denied'].includes(error) ? error : 'browser_read_failed')
     }
-    const messages = summaryMessages(result.body.text)
+    const focus = question !== undefined && pageQuestion({ question, text: result.body.text,
+      truncated: result.body.truncated, redactor })
+    if (question !== undefined && !focus) fail('browser_read_failed')
+    const prepared = focus || summaryMessages(result.body.text)
+    const { messages } = prepared
     onStage?.('model')
-    await onProgress?.('Страница открыта. Готовлю краткое содержание…')
+    await onProgress?.(focus ? 'Страница открыта. Ищу ответ в тексте…' : 'Страница открыта. Готовлю краткое содержание…')
     // completeRemote serializes the shared cash budget and checks this
     // per-call envelope, including an explicit stop finish_reason.
     const reply = await llmClient.completeRemote({
@@ -127,11 +133,12 @@ export function createTelegramBrowser({ config, store, runner, llmClient, redact
       project: { maxInput, maxTokens, maxUsd },
     })
     authorize()
-    const text = withoutGeneratedLinks(reply).slice(0, 1800).replace(/[\uD800-\uDBFF]$/, '').trim()
+    const text = focus ? focus.answer(reply) : withoutGeneratedLinks(reply).slice(0, 1800).replace(/[\uD800-\uDBFF]$/, '').trim()
     if (!text) fail('incomplete')
     return {
       text, saved: false, noRestore: true,
-      mediaNote: 'Облачный браузер · без истории Dots',
+      mediaNote: 'Облачный браузер · без истории Dots' +
+        ((prepared.partial || result.body.truncated) ? ' · часть страницы' : ''),
       sources: [{ title: 'Открыть страницу', url }],
       checkDelivery() { stop?.throwIfAborted(); scope(url) },
     }

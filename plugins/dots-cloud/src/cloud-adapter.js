@@ -2,7 +2,7 @@ import { transcribeLocally } from './cloud-speech.js'
 import { buildKvCacheSafeInjectPlan } from './llm-client.js'
 import { isMacOnlyCompartment } from './sync-engine.js'
 import { extractFrames } from './remote-shared/video-frames.js'
-import { sourceLink } from './remote-shared/public-web.js'
+import { sourceLink, validPageQuestion } from './remote-shared/public-web.js'
 import { withoutGeneratedLinks } from './remote-shared/answer-links.js'
 import { isOfficial } from './deepseek-remote.js'
 import { shouldBypassMemory, shouldSkipMemory } from './memory-choices.js'
@@ -253,6 +253,8 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
       if (web?.kind === 'browse' && !browser) fail('browser_disabled')
       if (web && (media || typeof text !== 'string' || web.value !== text.trim() || clean(text) !== text
         || /\[redacted\]/i.test(text) || (['read', 'browse'].includes(web.kind) ? !sourceLink(text) : text.length > 512))) fail('web_input')
+      if (web?.question !== undefined && (web.kind !== 'browse' || !validPageQuestion(web.question)
+        || clean(web.question) !== web.question)) fail('web_input')
       validateMedia(media)
       const photo = media?.kind === 'photo' ? media : null
       if (photo && route.vision !== true) fail('vision')
@@ -268,7 +270,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, re
       try {
         authorize()
         if (web?.kind === 'browse') {
-          return await browser.read({ botId, modelId, url: text, signal: combined, onStage, onProgress })
+          return await browser.read({ botId, modelId, url: text, question: web.question, signal: combined, onStage, onProgress })
         }
         let transcript
         let bypass = shouldBypassMemory(text)
