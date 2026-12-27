@@ -1,5 +1,6 @@
 import { html, clip } from './remote-shared/panels.js'
-import { carryText } from './remote-shared/carry.js'
+import { carryText, projectText } from './remote-shared/carry.js'
+import { shouldSkipMemory } from './memory-choices.js'
 import { wallLabel } from './reminder-time.js'
 import { stages, orderFor, maxCalls, readFee } from './project-plan.js'
 
@@ -64,6 +65,7 @@ export function preview(p, button, starts) {
   return {
     text: [
       '<b>План проекта</b>  ·  Dots Cloud', '', html(p.goal),
+      ...(p.reference ? ['', '<b>Фрагмент из Dots</b> · только для справки', '<blockquote>' + html(p.reference) + '</blockquote>'] : []),
       ...(p.url ? ['', 'Один раз передам адрес в DeepSeek Fetch', html(p.url)] : []),
       '', ...steps(p), '', model(p), '<b>Лимит на весь проект · ' + usd(p.quote.total) + '</b>',
       'Оплата по использованию. Фактическая сумма будет в кабинете DeepSeek.',
@@ -115,7 +117,7 @@ function pages(value) {
 export function discussionText(p, page, scrub) {
   if (p.status !== 'result' || !Number.isSafeInteger(page) || page < 0) return ''
   const body = p.parts.revise || p.parts.final
-  if (!carryText(body, scrub, 12_000)) return ''
+  if (!projectText(body, scrub, 12_000) || shouldSkipMemory(body)) return ''
   return carryText(pages(body)[page], scrub)
 }
 
@@ -149,6 +151,7 @@ export function progress(p, button, { note, part, page = 0, publishing = false, 
       if (chunks.length > 1) lines.push('', 'Откройте нужные страницы до окончания срока. Автоматически приходит только первая.')
       if (discussionText(p, page)) {
         rows.push([open(chunks.length > 1 ? 'Обсудить страницу ' + (page + 1) : 'Обсудить итог', 'discuss', { page })])
+        rows.push([open(chunks.length > 1 ? 'На компьютер · стр. ' + (page + 1) : 'На компьютер', 'desktop', { page })])
         lines.push('', 'Временное обсуждение требует подтверждения. Вопросы оплачиваются отдельно в пределах дневного лимита.')
       } else {
         lines.push('', 'Обсуждение недоступно. Для переноса нужен обычный текст без ссылок, контактов и закрытых данных.')

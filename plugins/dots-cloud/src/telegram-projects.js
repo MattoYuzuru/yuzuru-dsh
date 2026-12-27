@@ -3,7 +3,8 @@
 import { randomUUID } from 'node:crypto'
 import { beforeAbort } from './http-utils.js'
 import { discussionText, intro, preview, progress, startAvailability, summary, unavailable } from './project-cards.js'
-import { parseAssignment, messagesFor, quote, orderFor, preparePart, readFee, maxCalls } from './project-plan.js'
+import { parseAssignment, parseHandoff, messagesFor, quote, orderFor, preparePart, readFee, maxCalls } from './project-plan.js'
+import { projectCommand } from './remote-shared/carry.js'
 
 const day = 86_400_000
 const windowMs = 10 * 60_000
@@ -20,7 +21,7 @@ function interrupted(p, reason) {
   else Object.assign(p, { status: 'interrupted', reason })
 }
 
-export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button }) {
+export function createProjects({ config, storage, runner, llmClient, adapter, nowFn, online, probe, sendCard, button, scrub }) {
   const remote = config.telegramRemote
   const settings = remote.tasks.projects
   const owner = remote.ownerId
@@ -71,6 +72,9 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
     if (closed || fault || !enabled() || runner.atc.isStopped() || !adapter.taskAccess(p.botId, p.url ? p.modelId : null) ||
       !remote.routeIds?.includes(p.modelId) || (p.url && !canRead()) || !Number.isFinite(settings.maxUsd) ||
       settings.maxUsd > 0.25 || p.quote.total > Math.floor(settings.maxUsd * 1e6)) return false
+    if (p.reference !== undefined) {
+      try { projectCommand(p.goal, p.reference, scrub) } catch { return false }
+    }
     const current = llmClient.routes.filter(r => r.id === p.modelId)
     return current.length === 1 && JSON.stringify(quote(current[0], p.url)) === JSON.stringify(p.quote)
   }
@@ -135,12 +139,12 @@ export function createProjects({ config, storage, runner, llmClient, adapter, no
       if (p) finish()
       return show('Проект остановлен. Новых запросов не будет. Уже отправленный запрос может быть оплачен.')
     }
-    if (action === 'project') {
+    if (action === 'project' || action === 'project_from') {
       if (p) return show('Сначала завершите текущий проект или отправьте /project стоп.')
       draft = null
       const starts = quota(now)
       if (!starts.available) return show()
-      const task = parseAssignment(choice, canRead())
+      const task = action === 'project_from' ? parseHandoff(choice, scrub) : parseAssignment(choice, canRead())
       if (task.error) return show(task.error)
       if (!view.botId || !view.modelId || view.paused) return show(invalid)
       const route = llmClient.selectRoutes({ remote: true }).find(r => r.id === view.modelId)

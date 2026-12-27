@@ -63,7 +63,7 @@ function privateState(store, token, channelId, kind = 'tasks') {
   }
 }
 
-export function createTelegramTasks({ config, store, runner, llmClient, adapter, token, channelId, nowFn, send, online, probe,
+export function createTelegramTasks({ config, store, runner, llmClient, adapter, token, channelId, nowFn, send, online, probe, scrub,
   button, sendCard }) {
   const remote = config.telegramRemote
   const settings = remote?.tasks
@@ -87,7 +87,7 @@ export function createTelegramTasks({ config, store, runner, llmClient, adapter,
     if (recovered && !fault) persist()
   } catch { fault = 'Не удалось прочитать задачи. Проверьте хранилище Dots Cloud.' }
   const projects = settings.projects?.enabled === true && !fault && createProjects({
-    config, runner, llmClient, adapter, nowFn, probe, sendCard, button,
+    config, runner, llmClient, adapter, nowFn, probe, sendCard, button, scrub,
     online: () => !closed && !fault && online(),
     storage: privateState(store, token, channelId, 'projects'),
   })

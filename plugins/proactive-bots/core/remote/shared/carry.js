@@ -21,8 +21,54 @@ export function carryText(value, scrub = s => s, max = carryLimit) {
   return text;
 }
 
+// Plain visible delimiters catch incomplete copies. The count is only a
+// length check, never proof of origin. Both ends still review the full text.
+const frame = text => '[Dots · ' + text.length + ']\n' + text + '\n[/Dots]';
+const reserved = /(?:^|[^\p{L}\d])\/[a-z_]\w*|\/\/|(?:^|\s)(?:system|developer|система)\s*:|(?:local[_ -]?bound|(?:local|owner|mac)[_ -]?only|system prompt|системный промпт)|(?:\d[ ()+-]*){10,}|[A-Z]:\\|~\/|\\\\/iu;
+export const isProjectPacket = text => typeof text === 'string' && /\/project_from\b|\[\/?Dots(?:\s*·|\])/iu.test(text);
+export function projectText(text, scrub, limit) {
+  const clean = carryText(text, scrub, limit);
+  const normal = clean.normalize('NFKC');
+  return !isProjectPacket(normal) && !reserved.test(normal) ? clean : '';
+}
+
+function unframe(value) {
+  const match = /^\[Dots · ([1-9]\d{0,3})\]\n([\s\S]+)\n\[\/Dots\]$/.exec(value);
+  return match && match[2].length === Number(match[1]) ? match[2] : '';
+}
+
+export function projectCommand(goal, reference, scrub) {
+  if (typeof goal !== 'string' || typeof reference !== 'string') throw carryFailure('private');
+  goal = goal.trim();
+  reference = reference.replace(/\r\n/g, '\n').trim();
+  const body = goal + '\n\n' + reference;
+  if (body.length > carryLimit || Buffer.byteLength(JSON.stringify(body)) > 6000) throw carryFailure('project_size');
+  if (!goal || /[\r\n\u2028\u2029]/.test(goal) || !reference || !projectText(body, scrub) ||
+      !projectText(goal, scrub) || !projectText(reference, scrub)) throw carryFailure('private');
+  return '/project_from\n' + frame(body);
+}
+
+export function readProjectCommand(value, scrub) {
+  if (typeof value !== 'string' || value.length > 2900 || !value.startsWith('/project_from\n')) return;
+  const text = unframe(value.slice('/project_from\n'.length));
+  const split = text.indexOf('\n\n');
+  if (split < 1) return;
+  const goal = text.slice(0, split), reference = text.slice(split + 2);
+  try {
+    if (projectCommand(goal, reference, scrub) === value) return { goal, reference };
+  } catch { /* An incomplete or ineligible transfer cannot become a project. */ }
+}
+
+export function projectResult(text, scrub) {
+  const clean = projectText(text, scrub);
+  return clean && '/carry\n' + frame(clean);
+}
+
 export function importText(value, scrub) {
-  return typeof value === 'string' ? carryText(value.trim().replace(/^\/carry(?:@\w+)?(?:\s+|$)/i, ''), scrub) : '';
+  if (typeof value !== 'string') return '';
+  const text = value.trim().replace(/\r\n/g, '\n').replace(/^\/carry(?:@\w+)?(?:\s+|$)/i, '');
+  if (isProjectPacket(text)) return projectText(unframe(text), scrub);
+  return carryText(text, scrub);
 }
 
 export function transferText(rows, scrub, en = false) {

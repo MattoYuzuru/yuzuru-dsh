@@ -1,8 +1,9 @@
-import { carryLimit, carryText, importText, temporaryThread, transferText } from './shared/carry.js';
+import { carryLimit, carryText, importText, isProjectPacket, projectCommand, temporaryThread, transferText } from './shared/carry.js';
+import { shouldSkipMemory } from '../memory/fact-extractor.js';
 import { ValidationError } from '../shared/errors.js';
 
 const fail = code => { throw new ValidationError('transfer_' + code); };
-const allowed = new Set(['busy', 'private', 'expired', 'budget', 'cancelled']);
+const allowed = new Set(['busy', 'private', 'expired', 'budget', 'cancelled', 'project_size']);
 
 export function createOwnerCarry({ adapter, scrub, now, life }) {
   const sessions = new Map();
@@ -20,7 +21,20 @@ export function createOwnerCarry({ adapter, scrub, now, life }) {
     const valid = () => revision === generation && !stop.aborted && typeof botId === 'string' && botId.length > 0 && botId.length <= 160;
     if (!valid()) fail('expired');
     for (const [key, thread] of sessions) if (!thread.live()) remove(key);
+    const command = text => {
+      if (!Object.hasOwn(body, 'goal')) return { command: '/carry\n' + text };
+      if (shouldSkipMemory(body.goal) || shouldSkipMemory(text)) fail('private');
+      return { command: projectCommand(body.goal, text, scrub) };
+    };
     try {
+      if (op === 'summary') {
+        // A newly authored public note. Do not fetch a mission, its title,
+        // checkpoint, conversation or other LocalBound material here.
+        if (!Object.hasOwn(body, 'goal') || sessionId || !body.note) fail('selection');
+        await adapter.carryAccess(botId);
+        if (!valid()) fail('expired');
+        return command(body.note);
+      }
       if (op === 'list' || op === 'export') {
         const rows = await adapter.carryHistory({ botId });
         if (!valid()) fail('expired');
@@ -31,10 +45,11 @@ export function createOwnerCarry({ adapter, scrub, now, life }) {
         if (selected.length !== ids.length) fail('selection');
         const text = transferText(selected, scrub, body.locale === 'en');
         if (!text) fail('size');
-        return { command: '/carry\n' + text };
+        return command(text);
       }
       if (op === 'review') {
         const context = importText(body.text, scrub);
+        if (isProjectPacket(body.text) && (!context || shouldSkipMemory(context))) fail('packet');
         if (!context) fail(typeof body.text === 'string' && body.text.trim().replace(/^\/carry\s+/i, '').length > carryLimit ? 'size' : 'private');
         const state = await adapter.describe({ botId });
         if (state.paused || state.botId !== botId || !state.modelId) fail('unavailable');
@@ -73,7 +88,7 @@ export function createOwnerCarry({ adapter, scrub, now, life }) {
         if (selected.length !== indexes.length) fail('selection');
         const text = transferText(selected, scrub, body.locale === 'en');
         if (!text) fail('size');
-        return { command: '/carry\n' + text };
+        return command(text);
       }
       fail('request');
     } catch (error) {

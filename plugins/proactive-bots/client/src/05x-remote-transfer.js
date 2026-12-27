@@ -9,6 +9,7 @@
       const [selected, setSelected] = useState([]);
       const [session, setSession] = useState(null);
       const [command, setCommand] = useState('');
+      const [project, setProject] = useState(null);
       const [notice, setNotice] = useState('');
       const [busy, setBusy] = useState(false);
       const dialog = useRef(null), output = useRef(null), bottom = useRef(null);
@@ -59,6 +60,10 @@
             transfer_expired: tr('This discussion expired. Close and start again.', 'Срок истёк. Закройте окно и начните заново.'),
             transfer_private: tr('Use plain text without secrets, links or private data.', 'Нужен обычный текст без секретов, ссылок и закрытых данных.'),
             transfer_size: tr('Keep up to 2,800 characters.', 'Оставьте до 2 800 знаков.'),
+            transfer_project_size: tr('Shorten the goal or excerpt. Together they must fit in 2,800 characters and 6,000 bytes.',
+              'Сократите цель или фрагмент. Вместе они должны уместиться в 2 800 знаков и 6 000 байт.'),
+            transfer_packet: tr('Check the text and copy the complete result from Telegram again.',
+              'Проверьте текст и ещё раз скопируйте итог из Telegram целиком.'),
             transfer_selection: tr('The selection changed. Select again.', 'Реплики изменились. Выберите заново.'),
             transfer_busy: tr('Finish the current request first.', 'Сначала завершите текущий запрос.'),
             transfer_budget: tr('Check the model and spending limit.', 'Проверьте модель и лимит расходов.'),
@@ -69,7 +74,7 @@
               'Проверьте собеседника и выберите текстовую модель. Внешние агенты здесь недоступны.'));
         } finally { if (id === sequence.current) setBusy(false); }
       };
-      const go = next => { setNotice(''); setSelected([]); setCommand(''); setStep(next); };
+      const go = next => { setNotice(''); setSelected([]); setCommand(''); setProject(null); setStep(next); };
       const fromChat = () => run('list', {}, result => { setItems(result.items); go('select'); });
       const review = () => run('review', { text: value }, result => {
         live.current = result.sessionId;
@@ -88,14 +93,20 @@
         });
       };
       const cancel = () => { void api('cancel', { sessionId: live.current }).catch(() => {}); };
-      const checked = receive => run(session ? 'copy' : 'export', session
-        ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) }, receive);
+      const projectForm = () => { setNotice(''); setProject({ goal: '', note: '' }); setStep('project'); };
+      const checked = receive => {
+        if (project && !selected.length) return run('summary', project, receive);
+        const source = session ? { indexes: selected, version: session.version } : { ids: selected.map(n => items[n].id) };
+        return run(session ? 'copy' : 'export', project ? { ...source, goal: project.goal } : source, receive);
+      };
       const prepare = () => checked(result => { setCommand(result.command); setStep('copy'); });
       const copy = () => checked(async result => {
         if (result.command !== command) throw new Error('transfer_selection');
         try {
           await navigator.clipboard.writeText(command);
-          setNotice(tr('Copied. Paste into your private Telegram bot chat.', 'Скопировано. Вставьте в личный чат своего бота в Telegram.'));
+          setNotice(project ? tr('Paste into your private Dots Cloud chat, review the cost and choose when to start.',
+            'Вставьте в личный чат Dots Cloud, проверьте смету и выберите запуск.') :
+            tr('Copied. Paste into your private Telegram bot chat.', 'Скопировано. Вставьте в личный чат своего бота в Telegram.'));
         } catch {
           output.current?.focus();
           output.current?.select();
@@ -136,27 +147,47 @@
           h('strong', null, who(item.role)), '\n', item.text));
       };
       const list = h('div', { style: { ...stack, maxHeight: '40vh', overflowY: 'auto', gap: 6, overscrollBehavior: 'contain' } },
-        ...items.map(message), h('div', { ref: bottom }));
+        ...items.map((item, index) => step !== 'project' || selected.includes(index) ? message(item, index) : null), h('div', { ref: bottom }));
       const home = () => { erase(); setValue(''); setItems([]); setSession(null); go('home'); };
       const back = button(tr('Back', 'Назад'), () => session && step !== 'review' ? go('chat') : home());
       const duration = tr('Temporary · 20 min · no tools or Dots memory. Closing this window clears this copy.',
         'На 20 минут · без инструментов и памяти Dots. При закрытии окна эта копия удалится.');
       const current = step === 'home' ? [
-        hint(tr('Choose visible messages or a call summary. Nothing is sent to Telegram automatically.',
-          'Выберите видимые реплики или итог звонка. Автоматической отправки в Telegram нет.')),
+        hint(tr('Choose messages for a discussion or cloud project. Nothing is sent automatically.',
+          'Выберите реплики для обсуждения или проекта в облаке. Автоматической отправки нет.')),
         row(button(tr('To Telegram', 'В Telegram'), fromChat, true), button(tr('From Telegram', 'Из Telegram'), () => go('paste'))),
+        row(button(tr('Start a project from a note', 'Свой итог для проекта'), projectForm)),
       ] : step === 'select' ? [
         hint(items.length ? tr('Select up to six messages and 2,800 characters. Review before copying.',
           'Отметьте до шести реплик, всего до 2 800 знаков. Дальше покажу точный текст.') : tr(
           'No eligible messages. Protected content, attachments and DeepDive are excluded.',
           'Подходящих реплик нет. Закрытые данные, вложения и DeepDive исключены.')),
-        list, row(back, button(tr('Preview', 'Предпросмотр') + ' · ' + selected.length, prepare, true, !selected.length)),
+        list, row(back, button(tr('Preview', 'Предпросмотр') + ' · ' + selected.length, prepare, true, !selected.length),
+          button(tr('Cloud project', 'Проект в облаке'), projectForm, false, !selected.length)),
+      ] : step === 'project' ? [
+        h('strong', null, tr('Continue in Dots Cloud', 'Продолжить в Dots Cloud')),
+        hint(tr('After you approve the paid plan in Telegram, the server can work with your computer off. It keeps materials until acceptance or up to 24 h.',
+          'После подтверждения платного плана в Telegram сервер работает и при выключенном компьютере. Материалы хранятся до приёмки, максимум сутки.')),
+        selected.length ? list : h('label', { style: stack }, tr('Your own summary without private or local-only details',
+          'Краткий итог своими словами, без личных и локальных данных'),
+          h('textarea', { className: 'dots-textarea', rows: 4, style: area, disabled: busy, spellCheck: false, autoComplete: 'off',
+            value: project.note, onChange: e => setProject({ ...project, note: e.target.value }) })),
+        h('label', { style: stack }, tr('What should the project produce?', 'Что нужно получить?'),
+          h('input', { className: 'dots-input', type: 'text', style: area, disabled: busy, spellCheck: false, autoComplete: 'off',
+            value: project.goal, onChange: e => setProject({ ...project, goal: e.target.value }) })),
+        hint(tr('One line for the goal. Up to 2,800 characters with the excerpt. No commands or links.',
+          'Цель в одну строку. Вместе с фрагментом до 2 800 знаков. Без команд и ссылок.')),
+        row(button(tr('Back', 'Назад'), () => { setNotice(''); setProject(null); setStep(selected.length ? 'select' : 'home'); }),
+          button(tr('Preview', 'Предпросмотр'), prepare, true, !project.goal.trim() || (!selected.length && !project.note.trim()))),
       ] : step === 'copy' ? [
-        hint(tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
-          'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
+        hint(project ? tr('Review the goal and excerpt. Paste the whole command into your private Dots Cloud bot with projects enabled. A copy remains in Telegram and the clipboard.',
+          'Проверьте цель и фрагмент. Вставьте команду целиком в личный чат Dots Cloud с включёнными проектами. Копия останется в Telegram и в буфере обмена.')
+          : tr('Copy the entire command and paste into your personal Telegram bot. It remains in the clipboard and Telegram.',
+            'Скопируйте команду целиком и вставьте в личный чат своего бота в Telegram. Текст останется в буфере обмена и в Telegram.')),
         h('textarea', { className: 'dots-textarea', value: command, ref: output, readOnly: true, rows: 7, style: area,
           'aria-label': tr('Command for Telegram', 'Команда для Telegram') }),
-        row(button(tr('Change selection', 'Изменить выбор'), () => { setStep('select'); setNotice(''); setCommand(''); }),
+        row(button(project ? tr('Edit project', 'Изменить проект') : tr('Change selection', 'Изменить выбор'),
+          () => { setStep(project ? 'project' : 'select'); setNotice(''); setCommand(''); }),
           button(tr('Copy command', 'Скопировать команду'), copy, true)),
       ] : step === 'paste' ? [
         hint(tr('In your private Telegram chat, send /carry and select messages. Paste them here and review the model.',

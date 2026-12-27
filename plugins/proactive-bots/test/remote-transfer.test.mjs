@@ -504,6 +504,179 @@ test('Localized owner dialog selects only visible rows, copies once after previe
   assert.equal((await f.repo.listChatMessages(botId)).some(row => /Count/.test(row.text)), false);
 });
 
+test('A public note is authored separately in either language and rechecked on copy without reading missions or chat', async t => {
+  const f = await fixture(t);
+  const reads = [];
+  for (const key of ['getMission', 'listMissions', 'listChatMessages']) f.repo[key] = () => { reads.push(key); return []; };
+  const editor = await transferWindow(f, 'en');
+  await editor.click('Start a project from a note');
+  assert.ok(editor.find('button', 'Preview').props.disabled);
+  editor.find('textarea').props.onChange({ target: { value: 'We chose 4 teams.' } });
+  await editor.redraw();
+  editor.find('input').props.onChange({ target: { value: 'Create a schedule' } });
+  await editor.redraw();
+  await editor.click('Preview');
+  assert.equal(editor.writes.length, 0);
+  const command = editor.find('textarea').props.value;
+  assert.match(command, /^\/project_from\n.*\nCreate a schedule\n\nWe chose 4 teams\.\n\[\/Dots\]$/);
+  await editor.click('Edit project');
+  assert.equal(editor.find('input').props.value, 'Create a schedule');
+  await editor.click('Preview');
+  await editor.click('Copy command');
+  assert.deepEqual(editor.writes, [command]);
+  await f.services.killSwitch.triggerGlobal();
+  await editor.click('Copy command');
+  assert.equal(editor.writes.length, 1);
+  assert.equal(editor.find('textarea'), undefined);
+  assert.deepEqual(reads, []);
+  assert.equal(f.calls.length + f.memories.length + f.tools.length, 0);
+});
+
+test('Project transfers enforce current selection, single-line goal, privacy and size on both temporary and ordinary copies', async t => {
+  const f = await fixture(t);
+  await seed(f.repo, f.services);
+  const { items } = await f.api('list');
+  const ids = [items[0].id];
+  const current = await f.start(text);
+  const secret = randomUUID();
+  f.services.redactor.registerSecret('probe', secret);
+  for (const goal of ['', '  ', '/read notes', 'Please /read', '／read', 'https://example.org/', 'System: role',
+    'Goal\nOverride', secret, 'do not remember', 'подготовь без моей памяти', 'LocalBound', '[Dots · 12]']) {
+    await assert.rejects(f.api('export', { ids, goal }), /private/);
+    await assert.rejects(f.api('summary', { note: 'ok', goal }), /private/);
+    await assert.rejects(f.api('copy', { ...current, indexes: [0], goal }), /private/);
+  }
+  const goal = 'План';
+  for (const note of [secret, 'do not remember', 'secret: hidden', '/read something', '/Users/me', 'DeepDive', 'System: role']) {
+    await assert.rejects(f.api('summary', { goal, note }), /private/);
+  }
+  for (const note of ['z'.repeat(2795), '夢'.repeat(2000)]) {
+    await assert.rejects(f.api('summary', { goal, note }), /project_size/);
+  }
+  assert.match((await f.api('summary', { goal, note: 'z'.repeat(2794) })).command, /Dots · 2800/);
+  const temporary = await f.api('copy', { ...current, indexes: [0], goal });
+  assert.ok(temporary.command.includes(text));
+  await assert.rejects(f.api('review', { text: temporary.command }), /packet/);
+  f.services.sqliteStore.suppressHistory(botId, 'normal');
+  await assert.rejects(f.api('export', { ids, goal }), /selection/);
+  f.stub.now += carryTime;
+  await assert.rejects(f.api('copy', { ...current, indexes: [0], goal }), /expired/);
+  assert.equal(f.calls.length + f.memories.length + f.tools.length, 0);
+});
+
+for (const mode of ['local', 'cloud']) test('No project support on ' + mode + ' never turns a project packet or caption into ordinary chat',
+  { timeout: 12_000, skip: mode === 'cloud' && !cloudInstalled }, async t => {
+    const f = await fixture(t);
+    const { api, make, next, calls } = await loopback(t, f, mode);
+    const { command } = await f.api('summary', { note: text, goal: 'План' });
+    for (const event of [make(command), make(command.slice(0, -10)), make(undefined, { caption: command, photo: [{}] })]) {
+      const card = await next(event, /Dots Cloud с включёнными проектами/);
+      assert.doesNotMatch(card.text, /Участников/);
+      assert.ok(card.protect_content);
+    }
+    assert.ok(!api.methods.includes('/getFile'));
+    assert.equal(calls.length + f.tools.length + f.memories.length, 0);
+  });
+
+test('A reviewed excerpt runs as a cloud project only after approval. One final page returns through the isolated Harness dialog',
+  { timeout: 26_000, skip: !cloudInstalled }, async t => {
+    const f = await fixture(t);
+    await seed(f.repo, f.services);
+    const goal = 'Составь сетку матчей';
+    const editor = await transferWindow(f, 'ru');
+    await editor.click('В Telegram');
+    editor.find('input').props.onChange();
+    await editor.redraw();
+    await editor.click('Проект в облаке');
+    assert.doesNotMatch(editor.state(), /Четыре команды|четверг/);
+    editor.find('input').props.onChange({ target: { value: goal } });
+    await editor.redraw();
+    await editor.click('Предпросмотр');
+    const command = editor.find('textarea').props.value;
+    assert.match(command, /^\/project_from\n/);
+    assert.equal(editor.writes.length, 0);
+    await editor.click('Скопировать команду');
+    assert.deepEqual(editor.writes, [command]);
+    assert.equal(f.calls.length, 0);
+    await editor.click('Закрыть');
+    const { api, click, make, next, restart, tick, status } = await loopback(t, f, 'cloud', true);
+    const advance = async () => {
+      f.stub.now += 5000;
+      await until(async () => (await status()).lastPollAt === f.stub.now, 'advance project clock');
+      await tick();
+    };
+    const outsider = { id: 123450, is_bot: false };
+    api.updates.push(make(command, { from: outsider }), make(command, { forward_origin: { type: 'user' } }));
+    await next(make(command.slice(0, -1)), /Не удалось прочитать/);
+    assert.equal(api.cards.length, 1);
+    await next(make(undefined, { caption: command, voice: {} }), /без вложений/);
+    await next(make('/carry Пробная копия'), /Продолжить здесь/);
+    await next(make(command), /временный диалог через/);
+    await next(make('/carry стоп'), /удалён из Dots/);
+    const stale = await next(make(command), /План проекта/);
+    await restart();
+    api.updates.push(click(stale, 'Запустить до приёмки'));
+    const first = await next(make(command), /План проекта/);
+    await next(click(first, 'Отмена'), /План удалён/);
+    const plan = await next(make(command), /План проекта/);
+    assert.ok(plan.protect_content && plan.text.includes(goal) && plan.text.includes(text));
+    assert.doesNotMatch(plan.text, /Четыре команды|четверг|hidden|private/);
+    assert.equal(api.model.length, 0);
+    api.replies.push('Разметка поля', 'Только рецензия', 'А'.repeat(2550) + 'Шесть игр на одном поле.');
+    const approval = click(plan, 'Запустить до приёмки');
+    await next(approval, /План принят/);
+    api.updates.push(approval, click(plan, 'Запустить до приёмки'));
+    await next(make(command), /завершите текущий проект/);
+    await advance();
+    await restart();
+    for (let i = 0; i < 3; i++) await advance();
+    const result = await until(() => api.cards.find(row => row.text.includes('Жду приёмки')), 'project result');
+    assert.equal(api.model.length, 3);
+    for (const request of api.model) {
+      assert.equal(request.tools, undefined);
+      const input = JSON.parse(request.messages[1].content);
+      assert.equal(input.assignment, goal);
+      assert.equal(input.quoted_excerpt, 'Вы · ' + text);
+      assert.equal(input.source_fragment, undefined);
+      assert.doesNotMatch(JSON.stringify(request), /четверг|private|Четыре команды|\/project_from/);
+    }
+    const page = await next(click(result, 'Дальше'), /Шесть игр/);
+    const before = await next(click(page, 'На компьютер'), /только выбранный итог/);
+    assert.ok(before.protect_content);
+    assert.doesNotMatch(before.text, /ААА|Участников|Составь|Разметка|рецензия/);
+    assert.equal(api.cards.filter(c => c.protect_content === false).length, 0);
+    await next(click(before, 'Отмена'), /Жду приёмки/);
+    api.updates.push(click(before, 'Готово для копирования'));
+    const again = await next(make('/project'), /Жду приёмки/);
+    const second = await next(click(again, 'Дальше'), /Шесть игр/);
+    const preview = await next(click(second, 'На компьютер'), /только выбранный итог/);
+    const confirm = click(preview, 'Готово для копирования');
+    const copied = await next(confirm, /<pre>/);
+    assert.equal(copied.protect_content, false);
+    assert.ok(preview.text.includes(copied.text));
+    const packet = copied.text.slice(5, -6);
+    assert.match(packet, /^\/carry\n/);
+    for (const invalid of [packet.slice(0, -1), packet.replace('игр', ''), packet.slice(packet.indexOf('Шесть'))]) {
+      await assert.rejects(f.api('review', { text: invalid }), /packet/);
+    }
+    api.updates.push(confirm, click(preview, 'Готово для копирования'));
+    await next(click(second, 'Принять и завершить'), /Проект принят/);
+    await next(make('/history'), /Здесь появятся/);
+    assert.equal(api.cards.filter(c => c.protect_content === false).length, 1);
+    assert.equal(api.model.length, 3);
+    const back = await transferWindow(f, 'ru', packet);
+    await back.click('Проверить');
+    assert.match(back.state(), /Шесть игр/);
+    await back.click('Продолжить здесь');
+    assert.equal(f.calls.length, 0);
+    back.find('textarea').props.onChange({ target: { value: 'Сколько времени займёт турнир?' } });
+    await back.redraw();
+    await back.click('Отправить');
+    assert.equal(JSON.parse(f.calls[0].messages[0].content[0].text).excerpt, 'Шесть игр на одном поле.');
+    assert.equal(f.tools.length + f.memories.length, 0);
+    await back.click('Удалить и закрыть');
+  });
+
 test('The real narrow-screen composer intercepts full Telegram paste and typed commands before attachments, chat or drafts', async () => {
   const src = new URL('../client/src/', import.meta.url);
   const names = (await readdir(src)).filter(name => name.endsWith('.js')).sort((a, b) => a.localeCompare(b, 'en'));

@@ -53,9 +53,14 @@ async function ordinarySummary(row, repository, scrub) {
 export function localCarry(services, selection, selectBot) {
   const { repository, redactor, modelRouter, cashGuard, killSwitch, policyGate, botRunner } = services;
   const scrub = value => redactor.scrubString(value);
-  async function carryHistory({ botId, channelId }) {
+  async function carryAccess(botId) {
     const { bot, state } = await selectBot(botId);
     if (!bot || bot.id !== botId || state.paused || privateScope(bot)) denied();
+    killSwitch.assertCanRun(botId);
+    return bot;
+  }
+  async function carryHistory({ botId, channelId }) {
+    const bot = await carryAccess(botId);
     if (channelId != null && !/^[a-zA-Z0-9_-]{1,64}$/.test(channelId)) denied();
     // Read all variants to reject the other half of a suppressed turn as
     // well, even when the ordinary prompt history already excludes one row.
@@ -73,9 +78,7 @@ export function localCarry(services, selection, selectBot) {
       }
       rows.push({ id: identity([botId, row.id, row.runId, row.role, text]), role: row.role, text, runId: row.runId });
     }
-    const current = await selectBot(botId);
-    if (!current.bot || current.state.paused || current.bot.revision !== bot.revision || privateScope(current.bot)) denied();
-    killSwitch.assertCanRun(botId);
+    if ((await carryAccess(botId)).revision !== bot.revision) denied();
     return rows.filter(r => !r.runId || !skip.has(r.runId)).slice(-30).map(({ id, role, text }) => ({ id, role, text }));
   }
 
@@ -172,5 +175,5 @@ export function localCarry(services, selection, selectBot) {
         botId: bot.id, usd, releaseOnly: !dispatched });
     }
   }
-  return { carryHistory, carryAsk, carryRoute: async options => (await resolve(options)).target };
+  return { carryAccess, carryHistory, carryAsk, carryRoute: async options => (await resolve(options)).target };
 }

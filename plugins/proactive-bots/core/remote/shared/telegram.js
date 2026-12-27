@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BotApi, failure, validUserId } from './bot-api.js';
 import { webIntent } from './public-web.js';
 import { telegramCarry } from './carry-telegram.js';
+import { isProjectPacket, projectResult } from './carry.js';
 import { choiceCommand, telegramChoices } from './choices.js';
 import { deliveryMonitor } from './delivery.js';
 import { answers, clip, commands, html, panel, privateScope, problem, titleFor } from './panels.js';
@@ -131,6 +132,7 @@ export class TelegramRemote {
     });
     if (mode === 'cloud' && !this.#record.revoked) {
       this.tasks = options.createTasks?.({
+        scrub: this.scrub,
         channelId: this.#record.channelId,
         online: () => this.#taskReady && this.#connected && !this.#life.signal.aborted && !this.#record.revoked
           && this.now() - this.#lastPoll < 35_000,
@@ -412,6 +414,23 @@ export class TelegramRemote {
     this.#choices.clear();
     const text = this.scrub(msg.text ?? msg.caption).trim();
     const direct = typeof msg.text === 'string' && !msg.photo && !msg.voice && !msg.video_note;
+    // Intercept malformed copies and captions before web, media, chat,
+    // queues and the temporary conversation. Never downgrade to /project.
+    const raw = String(msg.text ?? msg.caption ?? '').trim();
+    if (isProjectPacket(raw)) {
+      const target = /^\/project_from@(\w+)/i.exec(raw)?.[1];
+      if (target && target.toLowerCase() !== this.username.toLowerCase()) return;
+      if (this.#record.carry) {
+        return this.#deliver('Сначала завершите временный диалог через /carry стоп. Затем пришлите команду проекта заново.', []);
+      }
+      if (this.mode !== 'cloud' || !this.tasks?.projects) {
+        return this.#deliver('Для проекта нужен личный бот Dots Cloud с включёнными проектами. Модель не вызывалась.', []);
+      }
+      if (!direct || msg.document || msg.audio || msg.video || msg.animation || raw !== text || !raw.startsWith('/project_from\n')) {
+        return this.#deliver('Пришлите команду проекта из Dots целиком одним текстовым сообщением, без вложений и закрытых данных.', []);
+      }
+      return this.#command({ action: 'project_from', choice: raw });
+    }
     const input = choiceCommand(msg.text ?? msg.caption, this.username, direct, this.scrub);
     if (input?.ignore) return;
     if (input) return this.#choose({ input });
@@ -687,6 +706,29 @@ export class TelegramRemote {
     ].join('\n'), [[this.#button('Отмена', { action: 'history' }), reset]], messageId);
   }
 
+  async #exportProject(cmd, messageId) {
+    const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
+    const view = await this.#view(undefined, signal);
+    signal.throwIfAborted();
+    const part = this.tasks?.discussion?.(cmd, view, this.scrub);
+    const command = part?.text && projectResult(part.text, this.scrub);
+    if (!command) return this.#deliver(html(part?.error || 'Перенос недоступен. Откройте /project заново.'), [], messageId);
+    const block = '<pre>' + html(command) + '</pre>';
+    if (cmd.action === 'project_copy') {
+      // Editing the protected preview cannot make the command copyable.
+      // Never retry an ambiguous send or change the project's status.
+      return this.#deliver(block, [], undefined, signal, undefined, true, { copyable: true });
+    }
+    return this.#deliver([
+      '<b>На компьютер</b> · только выбранный итог', '', block, '',
+      'Проверьте текст. Следующее сообщение можно переслать. Скопируйте его целиком и вставьте в чат Dots на компьютере.',
+      'Текст останется в Telegram и в буфере обмена. Приёмка проекта отдельно через /project.',
+    ].join('\n'), [
+      [this.#button('Готово для копирования', { action: 'project_copy', id: cmd.id, rev: cmd.rev, page: cmd.page }, 'success')],
+      [this.#button('Отмена', { action: 'project' })],
+    ], messageId, signal);
+  }
+
   async #command(cmd, messageId, stop, enterProject) {
     const { action, choice } = cmd;
     if (action === 'carry' || action.startsWith('carry_') || action === 'project_discuss' ||
@@ -723,6 +765,7 @@ export class TelegramRemote {
       return this.#deliver(card.text, card.rows, messageId);
     }
     if (this.mode === 'cloud' && (action === 'new' || action === 'new_confirm')) return this.#newChat(cmd, messageId);
+    if (action === 'project_desktop' || action === 'project_copy') return this.#exportProject(cmd, messageId);
     if (this.tasks && (['tasks', 'remind', 'watch', 'project'].includes(action) || action.startsWith('task_') || action.startsWith('project_'))) {
       const view = stop ? emptyView : await this.#view();
       this.#life.signal.throwIfAborted();
@@ -873,7 +916,7 @@ export class TelegramRemote {
     };
     const send = () => messageId
       ? this.#call('editMessageText', { ...data, message_id: messageId }, signal)
-      : this.#call('sendMessage', { ...data, protect_content: true,
+      : this.#call('sendMessage', { ...data, protect_content: !options.copyable,
         ...(replyTo && { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }),
       }, signal);
     let response;
