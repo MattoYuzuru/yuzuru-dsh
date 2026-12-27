@@ -15,7 +15,7 @@ export function clip(text, max = 72) {
 
 export const privateScope = { type: 'all_private_chats' };
 
-export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true } = {}) {
+export function commands(mode, { legacy = false, tasks = false, watches = false, projects = false, carry = true, newChat = true } = {}) {
   return [
     ['start', 'Главное меню'],
     ['bots', 'Выбрать собеседника'],
@@ -28,6 +28,7 @@ export function commands(mode, { legacy = false, tasks = false, watches = false,
       ...(projects ? [['project', 'Проект с планом и проверкой']] : [])] : []),
     ['status', mode === 'cloud' ? 'Состояние Dots Cloud' : 'Состояние Dots на компьютере'],
     ['history', 'Последние сообщения из Telegram'],
+    ...(mode === 'cloud' && !legacy && carry && newChat ? [['new', 'Начать заново с этим собеседником']] : []),
     ['cancel', 'Остановить ответ'],
     ['help', 'Как пользоваться Dots'],
     ['disconnect', 'Отключить Telegram'],
@@ -118,6 +119,9 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
       lines.push('', `<b>${heading}</b>\n${html(clip(turn.text, 390))}`);
     }
     if (!history?.length) lines.push('', 'Здесь появятся последние сообщения из этого подключения.');
+    if (mode === 'cloud' && history?.length && modelId) {
+      rows.push([button('Начать заново', { action: 'new', botId, modelId })]);
+    }
     back();
   } else if (action === 'help') {
     lines.push('<b>Как написать в Dots</b>', '',
@@ -133,7 +137,9 @@ export function panel({ action, page = 0, view, mode, job, queued, button, notic
       'Продолжить на другом устройстве — /carry. Вы сами выбираете текст. Завершить временный диалог — /carry стоп.',
       'Можно отправить ещё три сообщения подряд. Команды /cancel и /stop остановят ответ и очистят очередь.',
       ...(mode === 'cloud' ? ['', '<b>Приватность</b>',
-        '«Без памяти» исключит прошлые сообщения и не сохранит текущие в Dots. «Не запоминай» разрешает учитывать историю. В Telegram сообщения останутся.'] : []),
+        '«Без памяти» исключит прошлые сообщения и не сохранит текущие в Dots. Можно сказать в начале голосового или кружка.',
+        '«Не запоминай» разрешает учитывать историю. В Telegram сообщения останутся.',
+        'Начать заново — /new. Перед сбросом контекста покажу собеседника и число реплик.'] : []),
       '', '<b>Интернет</b>',
       '/search запрос   ·   /read https://example.org',
       'Можно написать «Найди в интернете…». На поиск уйдёт только ваш запрос. Для чтения нужна открытая страница.',

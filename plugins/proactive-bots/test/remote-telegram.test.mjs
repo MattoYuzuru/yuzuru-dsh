@@ -555,8 +555,10 @@ for (const mode of ['local', 'cloud']) {
     await remote.start();
     await until(() => remote.status().connected);
     assert.deepEqual(api.commands, commands(mode));
-    assert.deepEqual(api.commands.filter(row => !['search', 'read', 'carry'].includes(row.command)), previous);
-    assert.deepEqual(api.commands.filter(row => row.command !== 'carry'), commands(mode, { carry: false }));
+    assert.deepEqual(api.commands.filter(row => !['search', 'read', 'carry', 'new'].includes(row.command)), previous);
+    assert.deepEqual(api.commands.filter(row => !['carry', 'new'].includes(row.command)), commands(mode, { carry: false }));
+    assert.deepEqual(api.commands.filter(row => row.command !== 'new'), commands(mode, { newChat: false }));
+    assert.equal(api.commands.some(row => row.command === 'new'), mode === 'cloud');
     const writes = api.log.filter(row => row.method === 'setMyCommands');
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].data.scope, { type: 'all_private_chats' });

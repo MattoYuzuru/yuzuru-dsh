@@ -279,3 +279,24 @@ test('Disconnect while a provider is responding fences late output and never sil
   assert.equal(f.stub.replies.length, 1)
   assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM kv_state WHERE key LIKE 'telegram_history:%'").get().n, 0)
 })
+
+test('A confirmed new chat resets only this ChatGPT profile context, preserving its login, limits and ordinary API history', async t => {
+  const f = fixture(t)
+  await f.login()
+  const [{ id: modelId }] = f.plan.routes()
+  const selected = { ...turn, modelId }
+  const key = 'telegram_history:' + ownerId + ':' + turn.channelId + ':' + turn.botId
+  f.app.store.setKv(key, [{ role: 'user', text: 'Отдельный API' }])
+  await f.adapter.ask(selected)
+  const pending = f.adapter.newChat(selected)
+  assert.equal(pending.plan, true)
+  assert.equal(pending.count, 2)
+  assert.equal(f.adapter.newChat(selected, pending.stamp).cleared, true)
+  assert.deepEqual(await f.adapter.history(selected), [])
+  assert.equal((await f.adapter.history(turn))[0].text, 'Отдельный API')
+  assert.equal(f.plan.routes()[0].id, modelId)
+  assert.equal(f.stub.replies.length, 1)
+  await f.adapter.ask({ ...selected, text: 'После сброса' })
+  assert.deepEqual(f.stub.replies[1].input, [{ role: 'user', content: 'После сброса' }])
+  await assert.rejects(f.adapter.ask(selected), { code: 'plan_limit' })
+})

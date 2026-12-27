@@ -43,6 +43,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
     return `telegram_history:${options.ownerId}:${channelId}:${id}`
   }
   const active = new Map()
+  let historyVersion = 0
   const clean = text => vault.redactor.redactString(String(text || ''))
     .replace(/\b\d{5,16}:[\w-]{25,}\b/g, '[REDACTED]')
   const definitions = options.bots ?? [{ id: 'cloud', title: 'Cloud Dot' }]
@@ -186,6 +187,27 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
       return turns(botId, channelFor(channelId, route))
     },
 
+    // Both operations are synchronous. Nothing may enter this context
+    // between checking the reviewed snapshot and replacing its single row.
+    newChat({ botId, channelId, modelId, effort }, confirmation) {
+      assertActive(botId)
+      if (active.has(botId)) fail('busy')
+      const route = routes().find(r => r.id === modelId)
+      if (!route) fail('choice')
+      const channel = channelFor(channelId, route)
+      const key = historyKey(botId, channel)
+      const rows = turns(botId, channel, true)
+      const plan = route.protocol === 'siwc'
+      const stamp = createHash('sha256').update(JSON.stringify([
+        key, historyVersion, rows, modelId, effort, route.protocol, route.model, route.account,
+      ])).digest('base64url')
+      if (confirmation === undefined) return { count: rows.length, plan, stamp }
+      if (!rows.length || confirmation !== stamp) fail('choice')
+      store.setKv(key, [])
+      historyVersion++
+      return { cleared: true, count: rows.length }
+    },
+
     async cancel({ requestId, botId }) {
       const job = active.get(botId)
       if (job && job.requestId === requestId) job.controller.abort()
@@ -307,6 +329,7 @@ export function createCloudAdapter({ store, runner, llmClient, vault, config, pl
           recent.push({ role: 'user', text: limit(question, 2048), ...restriction },
             { role: 'assistant', text: limit(answer, 2048), ...restriction })
           store.setKv(key, recent.slice(-16))
+          historyVersion++
         }
         return {
           text: answer, ...(transcript ? { transcript } : {}), ...(mediaNote ? { mediaNote } : {}),

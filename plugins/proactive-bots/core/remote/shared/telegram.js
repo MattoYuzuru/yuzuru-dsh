@@ -63,6 +63,7 @@ export class TelegramRemote {
   #running;
   #job;
   #carry;
+  #pendingReset;
   #waiting = [];
   #retries = new Map();
   #buttons = new Map();
@@ -165,7 +166,9 @@ export class TelegramRemote {
     // Upgrade only the exact old menu of this mode, never a custom menu.
     const recognized = mode => [{ legacy: true }, {}, { tasks: true }, { tasks: true, watches: true },
       { tasks: true, projects: true }, { tasks: true, watches: true, projects: true }]
-      .some(options => sameCommands(list, commands(mode, options)) || sameCommands(list, commands(mode, { ...options, carry: false })));
+      .some(options => sameCommands(list, commands(mode, options)) ||
+        sameCommands(list, commands(mode, { ...options, newChat: false })) ||
+        sameCommands(list, commands(mode, { ...options, carry: false })));
     if (recognized(this.mode)) return !upgrade;
     const other = this.mode === 'local' ? 'cloud' : 'local';
     if (recognized(other)) throw failure('conflict');
@@ -340,6 +343,9 @@ export class TelegramRemote {
       return;
     }
     this.#lastContact = this.now();
+    // Any other owner interaction invalidates a previous confirmation,
+    // including switching models and coming back to the original one.
+    if (this.#pendingReset?.id !== cb?.data) this.#pendingReset = undefined;
     this.#save({ contact: this.#lastContact, ...(!cb && { received: [...seen.slice(-63), msg.message_id] }) });
     if (cb) {
       const entry = this.#buttons.get(cb.data);
@@ -382,6 +388,7 @@ export class TelegramRemote {
     if (web?.error) return this.#show({ action: 'help', notice: problem(web.error) });
     if (!web && direct && text.startsWith('/')) {
       if (!this.#commands().some(row => row.command === action)) return this.#command({ action: 'help' });
+      if (action === 'new' && argument) return this.#deliver('Отправьте /new без текста. Я покажу, что будет сброшено.', []);
       const choice = ['model', 'bots', 'effort', 'tasks', 'remind', 'watch', 'project'].includes(action) ? argument : undefined;
       return this.#command({ action, choice });
     }
@@ -450,6 +457,47 @@ export class TelegramRemote {
     catch { outer.throwIfAborted(); return emptyView; }
   }
 
+  async #newChat(cmd, messageId) {
+    const pending = this.#pendingReset;
+    this.#pendingReset = undefined;
+    const notice = text => this.#show({ action: 'status', notice: text }, messageId);
+    const stale = 'Контекст изменился или подтверждение устарело. Откройте /new заново.';
+    if (this.#job) return notice(problem('busy'));
+    const view = await this.#view();
+    this.#life.signal.throwIfAborted();
+    if (view.paused || !view.botId || !view.modelId || !this.adapter.newChat) return notice(problem('unavailable'));
+    const confirm = cmd.action === 'new_confirm';
+    const context = { ...selection(view), channelId: this.#record.channelId };
+    if ((cmd.botId && (cmd.botId !== view.botId || cmd.modelId !== view.modelId)) ||
+        (confirm && (!pending || pending.until <= this.now() || !pending.stamp))) return notice(stale);
+    let result;
+    try { result = this.adapter.newChat(context, confirm ? pending.stamp : undefined); }
+    catch (error) {
+      return notice(error?.code === 'busy' ? problem('busy') : error?.code === 'choice' ? stale
+        : 'Не удалось изменить контекст. Проверьте /history.');
+    }
+    const name = titleFor(view.bots, view.botId, 'Dots');
+    if (confirm) {
+      if (!result?.cleared) return notice(stale);
+      // Old retry controls must not put a cleared question into the new chat.
+      for (const [id, held] of this.#retries) if (held.item.view.botId === view.botId) {
+        clearTimeout(held.timer);
+        this.#retries.delete(id);
+      }
+      return notice('Контекст очищен · ' + name + '. Следующий вопрос начнёт новый диалог.');
+    }
+    if (!result?.count) return notice('У собеседника «' + name + '» пока нет реплик в этом контексте.');
+    const reset = this.#button('Сбросить контекст', { action: 'new_confirm' }, 'danger');
+    this.#pendingReset = { id: reset.id, stamp: result.stamp, until: this.now() + 180_000 };
+    return this.#deliver([
+      '<b>Начать заново?</b>', '', '<b>' + html(name) + '</b>', html(titleFor(view.models, view.modelId, '')),
+      '', 'Реплик в контексте · ' + result.count,
+      result.plan ? 'Это отдельная история текущего профиля ChatGPT.' : 'Эта история общая для обычных моделей этого собеседника.',
+      '', 'Удалю эти реплики из истории Dots Cloud. Следующий вопрос начнёт новый диалог.',
+      'Переписка в Telegram, подписки, задачи и проекты останутся.', '', 'Подтверждение действует три минуты.',
+    ].join('\n'), [[this.#button('Отмена', { action: 'history' }), reset]], messageId);
+  }
+
   async #command(cmd, messageId, stop, enterProject) {
     const { action, choice } = cmd;
     if (action === 'carry' || action.startsWith('carry_') || action === 'project_discuss' ||
@@ -485,6 +533,7 @@ export class TelegramRemote {
       }, signal);
       return this.#deliver(card.text, card.rows, messageId);
     }
+    if (this.mode === 'cloud' && (action === 'new' || action === 'new_confirm')) return this.#newChat(cmd, messageId);
     if (this.tasks && (['tasks', 'remind', 'watch', 'project'].includes(action) || action.startsWith('task_') || action.startsWith('project_'))) {
       const view = stop ? emptyView : await this.#view();
       this.#life.signal.throwIfAborted();
@@ -594,7 +643,7 @@ export class TelegramRemote {
       const signal = AbortSignal.any([this.#life.signal, AbortSignal.timeout(10_000)]);
       try {
         history = await cancellable(signal, () => this.adapter.history?.({
-          botId: view.botId, channelId: this.#record.channelId, modelId: view.modelId,
+          botId: view.botId, channelId: this.#record.channelId, modelId: view.modelId || this.#record.selection?.modelId,
         }));
       } catch { this.#life.signal.throwIfAborted(); }
     }

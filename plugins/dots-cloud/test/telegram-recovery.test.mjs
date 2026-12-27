@@ -8,6 +8,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { commands } from '../src/remote-shared/panels.js'
 
 const owner = { id: 91505019, is_bot: false }
 const me = { id: 91006009, is_bot: true, username: 'test_restart_dot' }
@@ -29,7 +30,8 @@ async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dots-restart-'))
   const token = me.id + ':' + randomUUID(), key = randomUUID()
   const records = [], requests = [], updates = [], pending = new Map(), peer = {}
-  let sequence = 0, message = 2000, menu = [], rpc = 0, child
+  let sequence = 0, message = 2000, rpc = 0, child
+  let menu = commands('cloud', { tasks: true, projects: true, newChat: false })
   let now = Date.UTC(2026, 11, 26, 10)
   const server = createServer(async (req, res) => {
     const reply = result => res.setHeader('content-type', 'application/json').end(JSON.stringify({ ok: true, result }))
@@ -39,9 +41,11 @@ async function fixture(t) {
     if (req.url === '/model') {
       requests.push(body)
       if (peer.blockModel) return
-      const input = JSON.parse(body.messages.at(-1).content)
+      let input
+      try { input = JSON.parse(body.messages.at(-1).content) } catch { input = {} }
       const content = input.owner_question ? peer.answer || 'Ответ без сохранения.' :
-        input.review ? result : input.draft ? 'Проверка итоговой суммы.' : 'Материалы черновика.'
+        !input.assignment ? 'Ответ обычного чата.' : input.review ? result :
+          input.draft ? 'Проверка итоговой суммы.' : 'Материалы черновика.'
       return res.setHeader('content-type', 'application/json').end(JSON.stringify({
         choices: [{ message: { content }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 120, completion_tokens: 15 },
@@ -133,7 +137,7 @@ async function fixture(t) {
   }
   const advance = (delta = 5000) => { now += delta; return call('advance') }
   await launch()
-  return { launch, kill, next, click, push, advance, begin, records, requests, peer, state: () => call('state') }
+  return { launch, kill, next, click, push, advance, begin, records, requests, peer, menu: () => menu, state: () => call('state') }
 }
 
 test('SIGKILL during model work, restart with the same SQLite WAL, delayed result, explicit owner-only discussion and TTL', timeout, async t => {
@@ -311,4 +315,66 @@ for (const end of ['Stop', 'Expiry']) test(end + ' between Telegram chunks cance
   await f.next('Ещё вопрос', /Временный диалог закрыт/)
   assert.equal(f.requests.length, 4)
   assert.equal((await f.state()).rows, 0)
+})
+
+test('Cloud /new requires an unexpired personal confirmation. Old menus upgrade and ordinary context alone starts over', timeout, async t => {
+  const f = await fixture(t)
+  assert.deepEqual(f.menu(), commands('cloud', { tasks: true, projects: true }))
+  assert.ok(f.menu().some(row => row.command === 'new'))
+  assert.ok(!commands('local').some(row => row.command === 'new'))
+  await f.next('/new', /пока нет реплик/)
+  await f.next('Проверка первого контекста', /Ответ обычного чата/)
+  await waitFor(async () => !(await f.state()).running, 'first turn')
+  const history = await f.next('/history', /Проверка первого контекста/)
+  const preview = await f.next(f.click(history, 'Начать заново'), /Реплик в контексте · 2/)
+  assert.match(preview.text, /Cloud Dot/)
+  assert.match(preview.text, /deepseek-flash/)
+  assert.doesNotMatch(preview.text, /Проверка первого контекста/)
+  await f.next(f.click(preview, 'Отмена'), /Проверка первого контекста/)
+  const stale = await f.next('/new', /Реплик в контексте · 2/)
+  await f.next('Второй вопрос', /Ответ обычного чата/)
+  await waitFor(async () => !(await f.state()).running, 'second turn')
+  await f.next(f.click(stale, 'Сбросить контекст'), /подтверждение устарело/)
+  const expires = await f.next('/new', /Реплик в контексте · 4/)
+  await f.advance(180_001)
+  await f.next(f.click(expires, 'Сбросить контекст'), /подтверждение устарело/)
+  const old = await f.next('/new', /Реплик в контексте · 4/)
+  await f.kill()
+  f.push(f.click(old, 'Сбросить контекст'))
+  await f.launch()
+  await f.next('/history', /Проверка первого контекста/)
+  const armed = await f.begin()
+  await f.next(f.click(armed, 'Пауза'), /На паузе/)
+  const reset = await f.next('/new', /Реплик в контексте · 4/)
+  const foreign = f.click(reset, 'Сбросить контекст')
+  foreign.callback_query.from = { ...owner, id: owner.id + 1 }
+  foreign.callback_query.message.chat.id = owner.id + 1
+  f.push(foreign)
+  await f.next(f.click(reset, 'Сбросить контекст'), /Контекст очищен/)
+  assert.ok(f.records.every(m => String(m.chat_id) === String(owner.id)))
+  await f.kill('SIGTERM')
+  await f.launch()
+  await f.next('/history', /Здесь появятся последние сообщения/)
+  await f.next('/project', /На паузе/)
+  await f.next('Свежий вопрос', /Ответ обычного чата/)
+  const messages = JSON.stringify(f.requests.at(-1).messages)
+  assert.doesNotMatch(messages, /Второй вопрос|Проверка первого контекста|Ответ обычного чата/)
+  assert.match(messages, /Свежий вопрос/)
+  assert.equal(f.requests.length, 3)
+})
+
+test('Busy answers and /carry never reset ordinary history in response to /new', timeout, async t => {
+  const f = await fixture(t)
+  await f.next('Мой вопрос', /Ответ обычного чата/)
+  await waitFor(async () => !(await f.state()).running, 'first response')
+  f.peer.blockModel = true
+  f.push('Второй вопрос')
+  await waitFor(() => f.requests.length === 2, 'active provider call')
+  await f.next('/new', /Сначала дождитесь ответа/)
+  await f.next('/stop', /Ответ остановлен/)
+  await f.next('/carry Тест обсуждения', /Продолжить здесь/)
+  await f.next('/new', /Продолжить здесь/)
+  await f.next('/carry стоп', /удалён из Dots/)
+  await f.next('/history', /Мой вопрос/)
+  assert.equal(f.requests.length, 2)
 })

@@ -506,3 +506,37 @@ test('A spoken opt-out beyond the transcript excerpt still protects the whole tu
   assert.doesNotMatch(JSON.stringify(calls.at(-1).body), /prior-marker/)
   assert.deepEqual(await adapter.history(turn), before)
 })
+
+test('Starting over binds the selected bot, channel, route, effort and exact 16-message window across model changes', async t => {
+  const { adapter, app, calls, open } = await fixture(t)
+  const other = { ...turn, botId: 'other', text: 'Другой собеседник' }
+  const pair = { ...turn, channelId: randomUUID(), text: 'Другое подключение' }
+  const paid = { ...turn, modelId: 'paid', effort: '', text: 'На другой модели' }
+  await adapter.ask(other)
+  await adapter.ask(pair)
+  for (let i = 0; i < 8; i++) await adapter.ask(turn)
+  const initial = adapter.newChat(turn)
+  assert.equal(initial.count, 16)
+  assert.equal(initial.plan, false)
+  assert.doesNotMatch(JSON.stringify(initial), /Привет|собеседник/)
+  for (const otherScope of [other, pair, paid, { ...turn, effort: 'high' }]) {
+    assert.throws(() => adapter.newChat(otherScope, initial.stamp), { code: 'choice' })
+  }
+  await adapter.ask(turn)
+  assert.equal(adapter.newChat(turn).count, 16)
+  assert.throws(() => adapter.newChat(turn, initial.stamp), { code: 'choice' })
+  const changedModel = adapter.newChat(paid)
+  const amount = calls.length
+  assert.deepEqual(adapter.newChat(paid, changedModel.stamp), { cleared: true, count: 16 })
+  assert.equal(calls.length, amount)
+  assert.throws(() => adapter.newChat(paid, changedModel.stamp), { code: 'choice' })
+  assert.deepEqual(await adapter.history(turn), [])
+  assert.deepEqual(await adapter.carryHistory(turn), [])
+  await app.close()
+  const restarted = open()
+  assert.deepEqual(await restarted.adapter.history(turn), [])
+  assert.equal((await restarted.adapter.history(other))[0].text, other.text)
+  assert.equal((await restarted.adapter.history(pair))[0].text, pair.text)
+  await restarted.adapter.ask({ ...turn, text: 'Начало' })
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /Привет|собеседник|подключение/)
+})
