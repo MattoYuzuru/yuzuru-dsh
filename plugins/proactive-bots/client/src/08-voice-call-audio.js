@@ -180,7 +180,7 @@
         return this.noiseStreak >= 2 && !this.speechActive;
       }
 
-      processFrame(samples, { isBotSpeaking = false } = {}) {
+      processFrame(samples, { isBotSpeaking = false, hasReference = false, continuing = false } = {}) {
         const rms = computeRms(samples);
         const db = dbFromRms(rms);
         const level = levelFromRms(rms);
@@ -208,7 +208,14 @@
         }
 
         const background = !isBotSpeaking && this._trackBackground(samples, db);
-        const thresholdDb = this.getThreshold(isBotSpeaking);
+        let thresholdDb = this.getThreshold(isBotSpeaking);
+        // Quiet interruptions are safer after checking the playback signal.
+        // Once the caller has the floor, keep weak syllables in the same turn.
+        if (isBotSpeaking && hasReference && this.calibrated) {
+          thresholdDb = Math.min(thresholdDb, Math.max(-37.5, this.noiseFloorDb + 3.5));
+        } else if (!isBotSpeaking && continuing) {
+          thresholdDb = Math.min(thresholdDb, Math.max(-46, this.noiseFloorDb + 2.5));
+        }
         const voiced = db >= thresholdDb && !background;
 
         if (!voiced && !isBotSpeaking) {
@@ -680,9 +687,9 @@
       }
     }
 
-    // Match residual PCM playback after browser echo cancellation. This is a
-    // conservative veto, not an acoustic echo canceller. Keep Web Speech on
-    // the amplitude + transcript path because it exposes no reference PCM.
+    // Estimate residual PCM playback after browser echo cancellation with
+    // a short list of delayed copies. Web Speech has no PCM reference and
+    // stays on the amplitude + transcript path.
     const CALL_AUDIO_AHEAD_SEC = 180;
 
     class CallPlaybackReference {
@@ -691,9 +698,10 @@
         // small packets before the first reaches the speakers. Keep one
         // 16 kHz copy, independent of packet count and native output rate.
         this.pages = new Map();
-        this.history = new Float32Array(5120); // 320 ms at 16 kHz
-        this.path = null;
-        this.echoUntil = -Infinity;
+        this.history = new Float32Array(6144); // 384 ms at 16 kHz
+        this.peaks = new Float32Array(12);
+        this.lags = new Float32Array(12);
+        this.resetPath();
       }
 
       _trim(now) {
@@ -724,17 +732,167 @@
 
       clear() {
         this.pages.clear();
+        this.resetPath();
+      }
+
+      resetPath() {
         this.history.fill(0);
+        this.end = 0;
         this.path = null;
+        this.candidate = null;
         this.echoUntil = -Infinity;
       }
 
-      matches(frame, now, noiseFloorDb = -Infinity) {
-        if (!this.pages.size || !Number.isFinite(now)) return false;
-        this._trim(now);
-        if (!this.pages.size || computeRms(frame) < 0.009) return false;
+      // Find a delayed playback component in the current residual. Screen
+      // sparsely, but rank the finalists against every sample. The shortlist
+      // also bounds the work for a sustained note with many equal peaks.
+      _component(frame, lo, hi, energy) {
         const window = this.history;
-        const end = Math.round(now * 16000);
+        const peaks = this.peaks;
+        peaks.fill(0);
+        const lags = this.lags;
+        for (let lag = hi; lag >= lo; lag--) {
+          let dot = 0, power = 0;
+          for (let i = 0; i < frame.length; i += 13) {
+            const y = window[lag + i];
+            dot += frame[i] * y;
+            power += y * y;
+          }
+          if (dot * dot <= power * peaks[0]) continue;
+          const score = dot * dot / power;
+          let k = 0;
+          while (k + 1 < peaks.length && peaks[k + 1] < score) {
+            peaks[k] = peaks[k + 1];
+            lags[k] = lags[k + 1];
+            k++;
+          }
+          peaks[k] = score;
+          lags[k] = lag;
+        }
+        let best = null, fit = 0.1 * energy;
+        for (let k = -1; k < peaks.length; k++) {
+          const lag = k < 0 ? this.path?.[0].lag : peaks[k] ? lags[k] : null;
+          if (lag == null || lag < lo || lag > hi) continue;
+          let dot = 0, power = 0;
+          for (let i = 0; i < frame.length; i++) {
+            const y = window[lag + i];
+            dot += frame[i] * y;
+            power += y * y;
+          }
+          if (dot * dot > fit * power) {
+            fit = dot * dot / power;
+            best = { lag, gain: dot / power, power, fit };
+          }
+          // A sub-sample delay has same-sign gains on adjacent samples.
+          // Fit each pair by least squares and skip nearly singular pairs.
+          if (k >= 0 && dot * dot < 0.4 * fit * power) continue;
+          for (let step = -1; step <= 1; step += 2) {
+            const other = lag + step;
+            if (other < lo || other > hi) continue;
+            let cross = 0, dot2 = 0, power2 = 0;
+            for (let i = 0; i < frame.length; i++) {
+              const y = window[other + i];
+              dot2 += frame[i] * y;
+              cross += window[lag + i] * y;
+              power2 += y * y;
+            }
+            const det = power * power2 - cross * cross;
+            if (det <= 0.001 * power * power2) continue;
+            const gain = (dot * power2 - dot2 * cross) / det;
+            const adjacent = (dot2 * power - dot * cross) / det;
+            const score = dot * gain + dot2 * adjacent;
+            if (gain * adjacent <= 0 || score <= fit) continue;
+            fit = score;
+            best = { lag, gain, power, fit, extra: { lag: other, gain: adjacent, power: power2 } };
+          }
+        }
+        return best;
+      }
+
+      _subtract(residual, lag, gain) {
+        const window = this.history;
+        let error = 0;
+        for (let i = 0; i < residual.length; i++) {
+          const v = residual[i] - gain * window[lag + i];
+          residual[i] = v;
+          error += v * v;
+        }
+        return error;
+      }
+
+      // Each tap can represent a reflection or one side of a fractional
+      // delay. Refit the gains jointly by coordinate descent. Voiced samples
+      // at different offsets can be highly correlated.
+      _fit(frame, energy, noise) {
+        const last = this.history.length - frame.length;
+        const first = this._component(frame, 0, last, energy);
+        if (!first || first.fit < 0.27 * energy) return null;
+        const taps = [], residual = new Float32Array(frame);
+        let error;
+        const add = tap => {
+          taps.push(tap);
+          error = this._subtract(residual, tap.lag, tap.gain);
+          if (tap.extra) {
+            taps.push(tap.extra);
+            error = this._subtract(residual, tap.extra.lag, tap.extra.gain);
+          }
+        };
+        add(first);
+        const firstGain = Math.abs(first.gain + (first.extra?.gain || 0));
+        // Search within 48 ms of the strongest path, in either direction.
+        // A reflection can dominate when the direct sound falls silent.
+        for (let n = 1; n < 5 && error > 1.15 * noise + 0.005 * energy; n++) {
+          const tap = this._component(residual, Math.max(first.lag - 768, 0), Math.min(first.lag + 768, last), error);
+          if (!tap || Math.abs(tap.gain + (tap.extra?.gain || 0)) > 2.8 * firstGain) break;
+          add(tap);
+          for (let pass = 0; pass < 2; pass++) {
+            for (const t of taps) {
+              let dot = 0;
+              for (let i = 0; i < frame.length; i++) dot += residual[i] * this.history[t.lag + i];
+              const correction = dot / t.power;
+              t.gain += correction;
+              error = this._subtract(residual, t.lag, correction);
+            }
+          }
+        }
+        return { taps, residual, error };
+      }
+
+      // The speaker fades for 15 ms, and already rendered samples can still
+      // reach the microphone after stopImmediate clears the playback queue.
+      // Predict only that short tail from the last verified playback path.
+      predictTail() {
+        if (!this.path || this.end > this.echoUntil * 16000) return null;
+        const samples = new Float32Array(this.history.length);
+        for (const tap of this.path) {
+          const delay = this.history.length - 512 - tap.lag;
+          for (let i = 0; i < delay; i++) samples[i] += tap.gain * this.history[tap.lag + 512 + i];
+          for (let i = 0; i < 240; i++) {
+            const tick = this.end + i;
+            const y = this.pages.get(Math.floor(tick / 16000))?.[tick % 16000];
+            if (y) samples[delay + i] += tap.gain * y * (1 - i / 240);
+          }
+        }
+        return { samples, offset: 0, expiresAt: Date.now() + samples.length / 16 + 32 };
+      }
+
+      matches(frame, now, noiseFloorDb) {
+        return Boolean(this.filter(frame, now, noiseFloorDb)?.matched);
+      }
+
+      filter(frame, now, noiseFloorDb = -Infinity) {
+        if (!this.pages.size || !Number.isFinite(now)) return null;
+        this._trim(now);
+        if (!this.pages.size) return null;
+        const rms = computeRms(frame);
+        const window = this.history;
+        // AudioWorklet messages arrive on the UI thread with some jitter.
+        // Track the sample clock through short delays, re-anchor after a gap.
+        const actual = Math.round(now * 16000);
+        const expected = this.end + frame.length;
+        const end = this.end && Math.abs(actual - expected) < 192 ? expected : actual;
+        this.end = end;
+        if (rms < 0.009) return null;
         const from = end - window.length;
         window.fill(0);
         for (let tick = from; tick < end;) {
@@ -745,95 +903,44 @@
           if (page) window.set(page.subarray(tick - base, stop - base), tick - from);
           tick = stop;
         }
-        // Screen candidate delays cheaply, then check the full frame. Even
-        // a strong match must leave little residual energy. Independent
-        // simultaneous speech should still interrupt the bot.
-        let energy = 0, sparse = 0;
-        for (let i = 0; i < frame.length; i++) {
-          const e = frame[i] * frame[i];
-          energy += e;
-          if (i % 16 === 0) sparse += e;
-        }
-        if (!sparse) return false;
-        let bestLag = -1, bestDot = 0, bestRef = 0, explained = 0;
+        // Try the previous model before adapting. An independent near voice
+        // should reach the segmenter, without teaching it to the echo filter.
+        const energy = rms * rms * frame.length;
         const noise = frame.length * 10 ** (Math.min(-34, noiseFloorDb) / 10);
-        const tolerance = frame.length * 0.016 ** 2 + noise;
-        const signal = Math.max(0.7 * energy, energy - noise);
-        // Similar vowels from two voices can coincide for a single frame.
-        // Require stronger evidence until playback leakage is established.
-        const onsetFit = now > this.echoUntil ? 0.85 * signal : 0;
-        // Recheck the previous reflection against every sample. Reusing the
-        // two delays helps when a vowel has several similar pitch peaks.
+        const tolerance = noise + frame.length * 0.012 ** 2;
+        const signal = Math.max(0.6 * energy, energy - noise);
+        if (now > this.echoUntil) this.path = null;
+        let filtered = frame;
         if (this.path) {
-          const { bestLag, lag, direct, reflection } = this.path;
-          let residual = 0;
-          for (let i = 0; i < frame.length; i++) {
-            const x = frame[i] - direct * window[bestLag + i] - reflection * window[lag + i];
-            residual += x * x;
-          }
-          if (energy - residual > Math.max(onsetFit, 0.75 * signal) && residual < tolerance) {
-            this.echoUntil = now + 0.32;
-            return true;
-          }
-        }
-        for (let lag = window.length - frame.length; lag >= 0; lag--) {
-          let dot = 0, ref = 0;
-          for (let i = 0; i < frame.length; i += 16) {
-            const y = window[i + lag];
-            dot += frame[i] * y;
-            ref += y * y;
-          }
-          if (dot * dot <= 0.36 * ref * sparse) continue;
-          dot = 0;
-          ref = 0;
-          for (let i = 0; i < frame.length; i++) {
-            const y = window[i + lag];
-            dot += frame[i] * y;
-            ref += y * y;
-          }
-          if (!ref) continue;
-          const fit = dot * dot / ref;
-          if (fit > Math.max(onsetFit, 0.65 * signal) && energy - fit < tolerance) {
-            this.echoUntil = now + 0.32;
-            return true;
-          }
-          if (fit > explained) {
-            bestLag = lag;
-            bestDot = dot;
-            bestRef = ref;
-            explained = fit;
+          const residual = new Float32Array(frame);
+          let error;
+          for (const tap of this.path) error = this._subtract(residual, tap.lag, tap.gain);
+          if (error < energy * 0.97) {
+            filtered = residual;
+            if (energy - error > 0.75 * signal && error < tolerance) {
+              this.echoUntil = now + 0.32;
+              return { filtered, matched: true };
+            }
           }
         }
-        // A loudspeaker can reach the microphone directly and via a nearby
-        // wall. Only try a second path when the first already explains most
-        // of this frame. Fit both gains together: the two delayed copies of
-        // voiced audio are often correlated, so their energies don't add.
-        if (explained < 0.5 * signal) return false;
-        const first = Math.max(0, bestLag - 512);
-        // A fractional delay may put the closest adjacent sample on either side.
-        for (let lag = Math.min(window.length - frame.length, bestLag + 1); lag >= first; lag--) {
-          if (lag === bestLag) continue;
-          let dot = 0, ref = 0, cross = 0;
-          for (let i = 0; i < frame.length; i++) {
-            const y = window[lag + i];
-            dot += frame[i] * y;
-            ref += y * y;
-            cross += window[bestLag + i] * y;
-          }
-          const det = ref * bestRef - cross * cross;
-          if (det <= 0.01 * ref * bestRef) continue;
-          const direct = (bestDot * ref - dot * cross) / det;
-          const reflection = (dot * bestRef - bestDot * cross) / det;
-          const adjacent = Math.abs(lag - bestLag) === 1;
-          if (Math.abs(reflection) > (adjacent ? 1 : 0.8) * Math.abs(direct)) continue;
-          const fit = direct * bestDot + reflection * dot;
-          if (fit > Math.max(onsetFit, 0.75 * signal) && energy - fit < tolerance) {
-            this.echoUntil = now + 0.32;
-            this.path = { bestLag, lag, direct, reflection };
-            return true;
-          }
+        const fit = this._fit(frame, energy, noise);
+        if (!fit) return { filtered, matched: false };
+        const lag = fit.taps[0].lag;
+        const agrees = this.candidate?.end === end - frame.length && Math.abs(this.candidate.lag - lag) <= 3;
+        this.candidate = fit.error < tolerance && energy - fit.error > 0.4 * energy ? { end, lag } : null;
+        // One coincident vowel is weak evidence. Accept a looser fit only
+        // after confirming a delay, then expire that evidence after 320 ms.
+        const needed = this.path ? 0.72 : agrees ? 0.84 : 0.88;
+        if (energy - fit.error < needed * signal) {
+          return { filtered, matched: false };
         }
-        return false;
+        if (fit.error > tolerance) {
+          if (fit.error < 0.12 * energy) return { filtered: fit.residual, matched: false, uncertain: true };
+          return { filtered, matched: false };
+        }
+        this.path = fit.taps;
+        this.echoUntil = now + 0.32;
+        return { filtered: fit.residual, matched: true };
       }
     }
 
@@ -1541,6 +1648,8 @@
         this.isBotSpeaking = false;
         this.botStoppedAtMs = 0;
         this.postSpeechGuardMs = 260;
+        this.echoTail = null;
+        this.pcmBarge = false;
         this.bargeInActive = false;
         this.active = false;
         this._disposed = false;
@@ -1599,12 +1708,16 @@
             this.botStoppedAtMs = 0;
           } else {
             this.botStoppedAtMs = Date.now();
+            this.echoTail = null;
+            this.pcmBarge = false;
             this.bargeInActive = false;
             this.vad.resetTurn();
           }
         } else if (!this.isBotSpeaking && next) {
           // Playback can arrive in the middle of input (e.g. a delayed clause).
           // Keep the entire utterance, including its initial consonants.
+          this.echoTail = null;
+          this.pcmBarge = false;
           this.bargeInActive = false;
           this.vad.resetTurn();
         }
@@ -1862,7 +1975,10 @@
           this._switchTimeout = globalThis.setTimeout?.(() => this._discardSpeech(), 3000);
           this._switchTimeout?.unref?.();
         }
+        this.playbackEngine?.echo?.resetPath?.();
         this.vad = new BargeInVadDetector({ speakingMarginDb: 12, speakingMinDb: -33 });
+        this.echoTail = null;
+        this.pcmBarge = false;
         this.bargeInActive = false;
         this._resampleWeight = 0;
         this._resampleSum = 0;
@@ -1930,6 +2046,24 @@
         return out;
       }
 
+      _removeTail(frame) {
+        const { samples, offset } = this.echoTail;
+        this.echoTail.offset += frame.length;
+        if (this.echoTail.offset >= samples.length) this.echoTail = null;
+        let dot = 0, power = 0, energy = 0;
+        for (let i = 0; i < frame.length; i++) {
+          const y = samples[offset + i];
+          dot += frame[i] * y;
+          power += y * y;
+          energy += frame[i] * frame[i];
+        }
+        // Skip a vanished or mismatched tail. Subtraction must lower energy.
+        if (dot <= 0.6 * power || dot * dot < 0.03 * power * energy) return frame;
+        const residual = new Float32Array(frame.length);
+        for (let i = 0; i < frame.length; i++) residual[i] = frame[i] - samples[offset + i];
+        return residual;
+      }
+
       ingestSamples(rawSamples) {
         if (!this.active || this._graphPaused() || !(rawSamples instanceof Float32Array) || !rawSamples.length) return;
         if (this.muted || this.onHold) {
@@ -1942,21 +2076,32 @@
         combined.set(mono16k, this.remainder.length);
 
         const nowMs = Date.now();
+        if (this.echoTail && nowMs > this.echoTail.expiresAt) this.echoTail = null;
         const inEchoTail = !this.isBotSpeaking && this.botStoppedAtMs > 0 && (nowMs - this.botStoppedAtMs) < this.postSpeechGuardMs;
 
         let offset = 0;
         while (offset + 512 <= combined.length) {
           let frame = combined.subarray(offset, offset + 512);
           offset += 512;
-          if ((this.isBotSpeaking || inEchoTail) && this.playbackEngine?.echo?.matches(
-            frame, this.playbackEngine.audioContext?.currentTime, this.vad.noiseFloorDb,
-          )) frame = new Float32Array(512);
-          // NEVER pass isBotSpeaking=true during echo tail so bargeIn only fires during actual live playback!
-          const res = this.vad.processFrame(frame, { isBotSpeaking: this.isBotSpeaking });
+          const echo = this.playbackEngine?.echo;
+          const playback = (this.isBotSpeaking || inEchoTail) && echo?.filter(
+            frame, this.playbackEngine.audioContext?.currentTime - (combined.length - offset) / 16000, this.vad.noiseFloorDb,
+          );
+          if (playback) frame = playback.filtered;
+          else if (!this.isBotSpeaking && this.echoTail) frame = this._removeTail(frame);
+          // Veto matched playback in VAD only. Keep the residual in the WAV
+          // so a quiet consonant can survive under a louder playback frame.
+          const res = this.vad.processFrame(playback?.matched ? new Float32Array(512) : frame, {
+            isBotSpeaking: this.isBotSpeaking,
+            hasReference: playback && !playback.uncertain,
+            continuing: this.hasFloor || (this.pcmBarge && this.segmenter.inUtterance),
+          });
           this.onMicLevel(inEchoTail ? res.level * 0.45 : res.level);
 
           if (this.isBotSpeaking && res.bargeIn) {
             this.bargeInActive = true;
+            this.echoTail = playback ? echo.predictTail() : null;
+            this.pcmBarge = Boolean(playback);
             try { this.onBargeIn(res); } catch {}
           }
 
@@ -1969,15 +2114,17 @@
                 : (this.segmenter.inUtterance ? res.voiced : res.confirmed));
 
           // With a playback reference we can keep a soft start up to 512 ms
-          // before confirmation. Matched playback was silenced above.
+          // before confirmation. In loud rooms keep the lead through brief
+          // gaps in the residual, without exceeding the same memory bound.
           if (this.isBotSpeaking && !this.bargeInActive && !this.segmenter.inUtterance) {
             const softLeadRms = this.playbackEngine?.echo?.pages?.size
-              ? 10 ** (Math.max(-48, this.vad.noiseFloorDb + 4) / 20) : Infinity;
+              ? 10 ** (Math.max(-48, this.vad.noiseFloorDb - 0.5) / 20) : Infinity;
             this.segmenter.pushFrame(frame, false, false, softLeadRms);
             continue;
           }
 
           const segments = this.segmenter.pushFrame(frame, allowForSegmenter, res.speechOnset);
+          if (!this.segmenter.inUtterance) this.pcmBarge = false;
           this._setFloor(this.segmenter.inUtterance && this.segmenter.voicedFrames >= this.segmenter.minVoicedFrames);
           for (const seg of segments) {
             const wavBytes = encodeWave16k(seg.samples, 16000);

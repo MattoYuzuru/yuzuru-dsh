@@ -129,3 +129,87 @@ test('weak onset during scheduled PCM fits the bounded lead without lengthening 
   assert.equal(f.turns[0].endpointMs, 448);
   assert.equal(f.turns[0].wavBytes.length, 44 + (14 + 37 + 14) * 1024);
 });
+
+test('quiet headset speech can interrupt with PCM, while an unknown playback source keeps its higher threshold', () => {
+  for (const withPlayback of [false, true]) {
+    const f = room({ noise: -56, leakGain: 0, withPlayback });
+    const onset = f.send(24);
+    f.play();
+    f.send(8, gain(-36));
+    assert.deepEqual(f.cuts, withPlayback ? [onset + 64] : []);
+    f.send(20);
+    assert.equal(f.turns.length, withPlayback ? 1 : 0);
+  }
+});
+
+test('fractional reflections and the fading tail are removed from the actual interruption WAV', () => {
+  let time = 0, seed = 126, t = -24, stop = Infinity;
+  const { CallAudioPipeline, CallPlaybackEngine } = client({ Date: { now: () => time } });
+  const { echo } = new CallPlaybackEngine();
+  const turns = [];
+  const pipe = new CallAudioPipeline({
+    playbackEngine: { echo, audioContext: { get currentTime() { return time / 1000; } } },
+    onBargeIn() {
+      stop = (t + 1) * 512;
+      pipe.setBotSpeaking(false, { interrupted: true });
+      echo.clear();
+    },
+    onSegment(turn) {
+      if (!turn.isPartial) turns.push({ end: (t + 1) * 512, wav: Buffer.from(turn.wavBytes) });
+    },
+  });
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2147483648 - 1;
+  };
+  const far = Float32Array.from({ length: 48000 }, () => random() * 0.3);
+  const leak = k => (far[k] || 0) * Math.max(0, Math.min(1, (stop + 240 - k) / 240));
+  const onset = 42 * 512;
+  const near = k => k >= onset && k < onset + 15 * 512 ? 0.065 * sine(k, 191) : 0;
+  pipe.active = true;
+  echo.schedule(far, 16000, 24 * 0.032);
+  for (; t < 90; t++) {
+    if (t === 0) pipe.setBotSpeaking(true);
+    const frame = Float32Array.from({ length: 512 }, (_, i) => {
+      const k = t * 512 + i, j = k - 4789;
+      return near(k) + random() * 0.0007 + 0.29 * leak(j) + 0.19 * leak(j - 1)
+        + 0.16 * leak(j - 123) - 0.09 * leak(j - 264) + 0.07 * leak(j - 541);
+    });
+    time = (t + 25) * 32 + [0, 3, 1, 5][(t + 24) % 4];
+    pipe.ingestSamples(frame);
+    if (t === 43) {
+      assert.equal(stop, onset + 1024);
+      assert.equal(echo.pages.size, 0);
+    }
+  }
+  assert.equal(turns.length, 1);
+  assert.equal(pipe.echoTail, null);
+  const { end, wav } = turns[0];
+  const start = end - (wav.length - 44) / 2;
+  assert.ok(start <= onset && end >= onset + 15 * 512);
+  // Compare the first 320 ms to the near signal alone. Nearly all of this
+  // window overlaps the delayed output, including after clearing the queue.
+  let error = 0, signal = 0;
+  for (let k = onset; k < onset + 5120; k++) {
+    const sample = wav.readInt16LE(44 + 2 * (k - start)) / 32768;
+    error += (sample - near(k)) ** 2;
+    signal += near(k) ** 2;
+  }
+  assert.ok(error < 0.02 * signal, 'relative error power ' + (error / signal).toFixed(4));
+});
+
+test('muting forgets the room model, keeps scheduled output, and discards a pending fade', () => {
+  const { CallAudioPipeline, CallPlaybackEngine } = client();
+  const playbackEngine = new CallPlaybackEngine();
+  const { echo } = playbackEngine;
+  const pipe = new CallAudioPipeline({ playbackEngine });
+  const playback = Float32Array.from({ length: 16000 }, (_, i) => 0.1 * sine(i, 176));
+  echo.schedule(playback, 16000, 0);
+  assert.equal(echo.matches(playback.subarray(0, 512), 0.25), true);
+  pipe.echoTail = echo.predictTail();
+  assert.ok(pipe.echoTail);
+  pipe.setMuted(true);
+  assert.equal(pipe.echoTail, null);
+  assert.equal(echo.predictTail(), null);
+  assert.equal(echo.pages.size, 1);
+});
