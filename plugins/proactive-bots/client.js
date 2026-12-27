@@ -13981,13 +13981,16 @@ window.__ModuleLoader__.load({
       return { value1:ru ? 'Поставки' : 'Deliveries', value2:ru ? 'май' : 'May', value3:'PDF' };
     }
 
-    // Presentation only. Keep the original token in the editor and every
-    // request. A free-form slot is explained by its use, without guessing
+    // Presentation only. Keep the original token in every request.
+    // A free-form slot is explained by its use, without guessing
     // the subject, unit or value from a word that happens to be nearby.
     function diveSkillGuide(skill, t, version = skill.version) {
       const tr = (en, ru) => dotsText(t, en, ru);
       const sample = diveSampleValues(skill, version);
-      const names = new Map(sample ? [
+      // Only a verified recording gets example values or the sample check.
+      // A server-verified correction inherits just the fixed UI labels.
+      const report = !!sample || (skill.source === 'demo' && version.reason === 'correction' && version.reportLabels === true);
+      const names = new Map(report ? [
         ['value1', tr('Report name', 'Название отчёта')], ['value2', tr('Period', 'Период')],
         ['value3', tr('Export format', 'Формат экспорта')],
       ] : [
@@ -13995,24 +13998,26 @@ window.__ModuleLoader__.load({
         ['format', tr('Format', 'Формат')], ['item', tr('Item', 'Объект')],
         ['file', tr('File', 'Файл')], ['recipient', tr('Recipient', 'Получатель')],
       ]);
-      const labels = new Map();
+      const labels = new Map(), tokens = new Map();
+      const template = [version.title, version.trigger, version.outcome, ...version.steps.map(s => s.text)].join('\n');
       for (const [i, key] of version.params.entries()) {
         const fromWindow = version.steps.some(step => ['mark','frame'].includes(step.origin) && step.text.includes('{{' + key + '}}'));
-        const named = (sample || fromWindow) && names.get(key);
-        labels.set(key, named || (/^(?:value|arg)\d+$/u.test(key) ? tr('Field ', 'Поле ') + (i + 1) : key));
+        const named = (report || fromWindow) && names.get(key);
+        const base = named || (/^(?:value|arg)\d+$/u.test(key) ? tr('Field ', 'Поле ') + (i + 1) : key);
+        // A literal [name] or another translated label must never become
+        // a different parameter when a correction is saved.
+        let label = base, suffix = 2;
+        while (tokens.has(label) || template.includes('[' + label + ']')) label = base + ' (' + suffix++ + ')';
+        labels.set(key, label);
+        tokens.set(label, '{{' + key + '}}');
       }
       const readable = (text, gap) => text.replace(/\{\{([\p{L}][\p{L}\d_]{0,23})\}\}/gu,
         (_, key) => key === gap ? '___' : '[' + (labels.get(key) || key) + ']');
-      const title = sample ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
+      const encode = text => text.replace(/\[([^\[\]]+)\]/gu, (literal, label) => tokens.get(label) || literal);
+      const title = report ? tr('Deliveries report', 'Отчёт по поставкам') : readable(version.title);
       const check = sample && tr('Check the file format. Compare the name, period and total with the original report.',
         'Проверьте формат файла. Сверьте название, период и итог с исходным отчётом.');
-      return { sample, title, labels, readable, check };
-    }
-
-    function DotsDiveFields({ version, guide, t, params, change, disabled }) {
-      const tr = (en, ru) => dotsText(t, en, ru);
-      if (!version.params.length) return null;
-      const fields = version.params.map(key => {
+      const field = key => {
         const slot = '{{' + key + '}}';
         const includes = text => text.includes(slot);
         const steps = version.steps.flatMap((step, i) => includes(step.text) ? [i + 1] : []);
@@ -14021,10 +14026,25 @@ window.__ModuleLoader__.load({
         const where = steps.length ? (steps.length === 1 ? tr('Step ', 'Шаг ') : tr('Steps ', 'Шаги ')) + steps.join(', ')
           : includes(version.title) ? tr('Title', 'Название') : includes(version.trigger)
             ? tr('Use when', 'Когда применять') : tr('Expected result', 'Ожидаемый результат');
-        const context = guide.readable(source, key);
-        const at = guide.readable(source.slice(0, source.indexOf(slot))).length;
+        const context = readable(source, key);
+        const at = readable(source.slice(0, source.indexOf(slot))).length;
         const excerpt = (at > 52 ? '…' : '') + context.slice(Math.max(0, at - 52), at + 55) + (context.length > at + 55 ? '…' : '');
-        const name = guide.labels.get(key);
+        const name = labels.get(key);
+        return { name, where, excerpt };
+      };
+      return { sample, report, title, labels, readable, encode, field, check };
+    }
+
+    function diveChangedSteps(t, numbers) {
+      return (numbers.length === 1 ? dotsText(t, 'Changed step ', 'Исправлен шаг ')
+        : dotsText(t, 'Changed steps ', 'Исправлены шаги ')) + numbers.join(', ');
+    }
+
+    function DotsDiveFields({ version, guide, t, params, change, disabled }) {
+      const tr = (en, ru) => dotsText(t, en, ru);
+      if (!version.params.length) return null;
+      const fields = version.params.map(key => {
+        const { name, where, excerpt } = guide.field(key);
         return h('label', { key, className:'dots-field dots-label', style:{ overflowWrap:'anywhere' } },
           h('span', null, h('strong', null, name), ' · ', where),
           !guide.sample && h('span', { className:'dots-hint' }, excerpt),
@@ -14190,6 +14210,9 @@ window.__ModuleLoader__.load({
         label, h('input', { className: 'dots-input', value, maxLength, autoComplete: 'off', disabled: busy,
           'aria-label': label, onChange: e => change(e.target.value) }));
       const guide = diveSkillGuide(skill, t);
+      const previous = skill.published?.version;
+      const corrected = previous && v.reason === 'correction'
+        ? v.steps.flatMap((s, i) => s.text !== previous.steps[i]?.text ? [i + 1] : []) : [];
       const origin = {
         mark: tr('Marked', 'Отметка'), frame: tr('Inferred', 'Гипотеза'),
         note: tr('Note', 'Заметка'), edit: tr('Edited', 'Правка'),
@@ -14197,10 +14220,10 @@ window.__ModuleLoader__.load({
       const steps = (plan, display) => h('ol', { style: { margin: 0, paddingInlineStart: 22 } },
         ...plan.steps.map((s, i) => h('li', { key: i, style: { marginBlock: 5 } },
           s.app ? h('strong', null, s.app + ' · ') : null, display.readable(s.text),
-          s.origin && !display.sample ? hint(origin[s.origin]) : null)));
+          s.origin && (!display.report || s.origin === 'edit') ? hint(origin[s.origin]) : null)));
       const plan = (data, display = guide) => h(Fragment, null,
-        h('strong', null, display.sample ? display.title : display.readable(data.title)),
-        (!display.sample || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
+        h('strong', null, display.report ? display.title : display.readable(data.title)),
+        (!display.report || data.trigger !== data.steps[0].text) && hint(tr('Use when · ', 'Когда применять · ') + display.readable(data.trigger)),
         steps(data, display),
         h('div', { className:'dots-field' }, h('strong', { className:'dots-label' }, tr('Expected result', 'Ожидаемый результат')),
           h('span', null, display.readable(data.outcome)),
@@ -14215,6 +14238,7 @@ window.__ModuleLoader__.load({
       return h(Fragment, null,
         hint([status, 'v' + v.number, skill.source === 'demo' ? tr('Demonstration', 'Демонстрация') : tr('Window', 'Окно'),
           tr('Observations ', 'Наблюдений ') + skill.observations].join(' · ')),
+        corrected.length > 0 && h('strong', { role:'status' }, diveChangedSteps(t, corrected)),
         skill.published && h('div', { role:'status', className:'dots-hint' },
           skill.published.withheld ? tr('Privacy checks blocked the approved version.', 'Проверка приватности заблокировала одобренную версию.')
             : tr('Until you approve the draft, practice and suggestions use v', 'До одобрения черновика для практики и подсказок действует v') +
@@ -14691,11 +14715,12 @@ window.__ModuleLoader__.load({
       const name = tr('Practice view', 'Где проходить шаги');
       const revoke = onRevoke && btn(tr('Revoke skill', 'Отозвать навык'), () => { end('stopped'); return onRevoke(); }, 'dots-btn-danger');
       if (correcting) return h(DotsDiveCorrection, { skill, post, marked, t, setEditing, onClose:() => setCorrecting(false),
-        onSaved:updated => {
+        readable:guide.readable, encode:guide.encode, field:guide.field,
+        onSaved:(updated, numbers) => {
           setCorrecting(false);
           setCanCorrect(false);
           setMarked([]);
-          setMessage(tr('Draft saved locally. Review it in Dots settings → DeepDive.',
+          setMessage(diveChangedSteps(t, numbers) + '. ' + tr('Draft saved locally. Review it in Dots settings → DeepDive.',
             'Черновик сохранён локально. Проверьте его в настройках Dots → DeepDive.'));
           onCorrected?.(updated);
         } });
@@ -14784,27 +14809,66 @@ window.__ModuleLoader__.load({
             flagged => setMarked(prev => flagged ? [...prev, view.step].sort((a,b) => a - b) : prev.filter(n => n !== view.step))));
     }
 
-    // Work exclusively from unfilled skill steps. Displaying the original
-    // beside the edit makes it possible to spot a lost placeholder.
-    function DotsDiveCorrection({ skill, post, marked, t, setEditing, onSaved, onClose }) {
+    // Work exclusively from the unfilled template. Keep the display names
+    // stable during an edit, even if the interface language changes.
+    function DotsDiveCorrection({ skill, post, marked, t, setEditing, onSaved, onClose, readable, encode, field }) {
       const tr = (en, ru) => dotsText(t, en, ru);
-      const steps = skill.version.steps;
+      const { steps, params } = skill.version;
+      const fields = useRef({ readable, encode, field }).current;
       const [step, setStep] = useState(marked[0] || 1);
       const [edits, setEdits] = useState({});
+      const [remove, setRemove] = useState(false);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [confirm, setConfirm] = useState(false);
       const picker = useRef(null);
+      const editor = useRef(null);
+      const caret = useRef(null);
       useEffect(() => {
         setEditing?.(true);
         picker.current?.focus();
         return () => setEditing?.(false);
       }, [setEditing]);
-      const original = steps[step - 1].text;
-      const changed = n => edits[n] !== undefined && edits[n].normalize('NFKC').trim().replace(/ +/gu, ' ') !== steps[n - 1].text;
-      const corrections = steps.flatMap((_, i) => changed(i + 1) ? [{ step:i + 1, text:edits[i + 1] }] : []);
+      useEffect(() => {
+        if (caret.current === null) return;
+        editor.current.focus();
+        editor.current.setSelectionRange(caret.current, caret.current);
+        caret.current = null;
+      }, [edits]);
+      const change = value => {
+        setEdits({ ...edits, [step]:value });
+        setRemove(false); setConfirm(false); setError('');
+      };
+      const insert = name => {
+        const { value, selectionStart, selectionEnd } = editor.current;
+        // Tapping inside a field must not split its label in two.
+        let start = selectionStart, end = selectionEnd;
+        for (const match of value.matchAll(/\[[^\[\]]+\]/gu)) {
+          if (fields.encode(match[0]) === match[0]) continue;
+          const right = match.index + match[0].length;
+          if (start > match.index && start < right) start = start === end ? right : match.index;
+          if (end > match.index && end < right) end = right;
+        }
+        const before = value.slice(0, start), after = value.slice(end);
+        const left = before + (/[\p{L}\d\]]$/u.test(before) ? ' ' : '') + '[' + name + ']';
+        caret.current = left.length;
+        change(left + (/^[\p{L}\d\[]/u.test(after) ? ' ' : '') + after);
+      };
+      const original = fields.readable(steps[step - 1].text);
+      const corrections = steps.flatMap((s, i) => {
+        if (edits[i + 1] === undefined) return [];
+        const text = fields.encode(edits[i + 1]);
+        return text.normalize('NFKC').trim().replace(/ +/gu, ' ') === s.text ? [] : [{ step:i + 1, text }];
+      });
+      const numbers = corrections.map(c => c.step);
       const empty = corrections.find(c => !c.text.trim());
-      const invalid = !corrections.length || !!empty;
+      const long = corrections.find(c => c.text.length > 300);
+      const removed = corrections.flatMap(c => params.flatMap(key => {
+        const slot = '{{' + key + '}}';
+        return steps[c.step - 1].text.includes(slot) && !c.text.includes(slot)
+          ? [tr('Step ', 'Шаг ') + c.step + ' · ' + fields.readable(slot)] : [];
+      }));
+      const invalid = !corrections.length || !!empty || !!long || (removed.length > 0 && !remove);
       const save = async () => {
         if (busy || invalid) return;
         setBusy(true);
@@ -14812,13 +14876,13 @@ window.__ModuleLoader__.load({
         try {
           const result = await post({ action:'skill.correct', id:skill.id, revision:skill.revision, corrections });
           if (!result?.skill) throw new Error();
-          onSaved(result.skill);
+          onSaved(result.skill, numbers);
         } catch (e) {
           setError(e?.message === 'DeepDive storage full' ? diveError(t, e) : [403,404,409].includes(e?.status)
             ? tr('This skill changed or is unavailable. Close the editor and refresh the list.',
               'Навык изменился или недоступен. Закройте редактор и обновите список.')
-            : tr('Could not save. Check the connection, changed steps and {{names}}. Remove private data.',
-              'Не удалось сохранить. Проверьте подключение, изменённые шаги и {{имена}}. Уберите личные данные.'));
+            : tr('Could not save. Check your connection and remove private data or stray braces.',
+              'Не удалось сохранить. Проверьте подключение, уберите личные данные и лишние фигурные скобки.'));
         } finally { setBusy(false); }
       };
       const label = tr('Step to correct', 'Какой шаг исправить');
@@ -14832,22 +14896,35 @@ window.__ModuleLoader__.load({
         if (confirm) setConfirm(false); else cancel();
       } },
         h('strong', null, tr('Correct steps', 'Исправить шаги')),
-        h('div', { className:'dots-hint' }, tr('Write what to do next time. Keep {{names}} instead of real values. The approved version stays in use until you approve the draft.',
-          'Напишите, что делать в следующий раз. Оставьте {{имена}} вместо реальных данных. Прежняя версия действует до одобрения черновика.')),
+        h('div', { className:'dots-hint' }, tr('Describe the action without personal data or passwords. The previous version stays in use until you approve the draft.',
+          'Опишите действие без личных данных и паролей. До одобрения черновика действует прежняя версия.')),
         h('label', { className:'dots-label' }, label,
           h('select', { ref:picker, className:'dots-select', style:{ maxWidth:'100%' }, 'aria-label':label, value:step, disabled:busy,
             onChange:e => { setStep(Number(e.target.value)); setConfirm(false); } },
             ...steps.map((s, i) => h('option', { key:i, value:i + 1 },
-              tr('Step ', 'Шаг ') + (i + 1) + (changed(i + 1) ? tr(' · changed', ' · изменён')
-                : marked.includes(i + 1) ? tr(' · marked', ' · отмечен') : '') + ' · ' + s.text)))),
+              tr('Step ', 'Шаг ') + (i + 1) + (numbers.includes(i + 1) ? tr(' · changed', ' · изменён')
+                : marked.includes(i + 1) ? tr(' · marked', ' · отмечен') : '') + ' · ' + fields.readable(s.text))))),
         h('div', { className:'dots-hint', style:{ overflowWrap:'anywhere' } }, tr('Original · ', 'Было · ') + original),
         h('label', { className:'dots-label' }, replacement,
-          h('textarea', { className:'dots-input', 'aria-label':replacement, value:edits[step] ?? original, disabled:busy,
-            rows:3, maxLength:300, autoComplete:'off', spellCheck:false, style:{ height:'auto', width:'100%', boxSizing:'border-box', resize:'vertical' },
-            onChange:e => { setEdits({ ...edits, [step]:e.target.value }); setConfirm(false); setError(''); } })),
-        h('div', { role:'status', className:'dots-hint' }, empty ? tr('Fill in step ', 'Заполните шаг ') + empty.step : corrections.length
-          ? tr('Changed steps · ', 'Изменены шаги · ') + corrections.map(c => c.step).join(', ')
+          h('textarea', { ref:editor, className:'dots-input', 'aria-label':replacement, value:edits[step] ?? original, disabled:busy,
+            rows:3, maxLength:2048, autoComplete:'off', spellCheck:false, style:{ height:'auto', width:'100%', boxSizing:'border-box', resize:'vertical' },
+            onChange:e => change(e.target.value) })),
+        params.length > 0 && h('div', { style:diveRow },
+          h('span', { className:'dots-hint' }, tr('Insert a field at the cursor', 'Вставить поле на месте курсора')),
+          ...params.map(key => {
+            const { name, where, excerpt } = fields.field(key);
+            return h('button', { type:'button', key, className:'dots-btn dots-btn-sm', disabled:busy,
+              style:{ maxWidth:'100%', whiteSpace:'normal', overflowWrap:'anywhere', height:'auto' },
+              title:where + ' · ' + excerpt, 'aria-label':tr('Insert ', 'Вставить ') + name + ' · ' + where,
+              onClick:() => insert(name) }, '[' + name + ']');
+          })),
+        h('div', { role:'status', className:'dots-hint' }, empty ? tr('Fill in step ', 'Заполните шаг ') + empty.step
+          : long ? tr('Shorten step ', 'Сократите шаг ') + long.step : corrections.length
+          ? diveChangedSteps(t, numbers)
           : tr('No changes yet.', 'Пока нет изменений.')),
+        !empty && removed.length > 0 && h('label', { className:'dots-label' },
+          h('input', { type:'checkbox', disabled:busy, checked:remove, onChange:e => setRemove(e.target.checked) }),
+          tr(' Save without these fields · ', ' Сохранить без подстановок · ') + removed.join(', ')),
         error && h('div', { role:'alert', className:'dots-hint' }, error),
         confirm ? h('div', { style:diveRow },
           tr('Discard unsaved changes?', 'Отменить несохранённые правки?'),
