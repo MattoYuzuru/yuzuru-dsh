@@ -533,6 +533,13 @@
       const [transfer, setTransfer] = useState(null);
       const isTransfer = text => typeof text === 'string' &&
         /^\s*(?:\/(?:carry|project_from)(?:@\w+)?(?:\s|$)|\[Dots\s*·|\[\/Dots\])/im.test(text);
+      const [assignments, setAssignments] = useState(null);
+      const openAssignments = (command = null) => {
+        if (activeBotIdRef.current !== bot.id || store.state.selectedBotId !== bot.id || transfer) return;
+        setMoreOpen(false);
+        setSwitcherOpen(false);
+        setAssignments(prev => prev || { botId: bot.id, command });
+      };
       const openTransfer = (text = '') => {
         setMoreOpen(false);
         setTransfer({ botId: bot.id, text });
@@ -565,7 +572,7 @@
       activeBotIdRef.current = bot.id;
       const promptTextRef = useRef(promptText);
       promptTextRef.current = promptText;
-      const guideAvailable = !transfer && !isTransfer(promptText) && !uploadingCount && dictState.phase === 'idle';
+      const guideAvailable = !transfer && !isTransfer(promptText) && !dotsAssignmentCommand(promptText) && !uploadingCount && dictState.phase === 'idle';
       const tryGuide = className => guideAvailable
         ? h('button', {
             type: 'button', className: className + ' dots-open-try',
@@ -588,6 +595,7 @@
         promptTextRef.current = nextText;
         setPromptText(nextText);
         setTransfer(null);
+        setAssignments(null);
         setMoreOpen(false);
         setSwitcherOpen(false);
         setSelectionReply(null);
@@ -601,7 +609,8 @@
         if (nextText && target?.view === 'try-draft' && target.id === currentBotId) inputRef.current?.focus();
         return () => {
           if (activeBotIdRef.current === currentBotId) activeBotIdRef.current = null;
-          if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && store.state.bots.some(b => b.id === currentBotId)) {
+          if (promptTextRef.current.trim() && !isTransfer(promptTextRef.current) && !dotsAssignmentCommand(promptTextRef.current)
+              && store.state.bots.some(b => b.id === currentBotId)) {
             store.setBotDraft(currentBotId, {
               text: promptTextRef.current,
               attachments: store.state.draftByBot?.[currentBotId]?.attachments ?? [],
@@ -1059,6 +1068,16 @@
         const sendReply = overrideText === null
           ? (store.state.replyTargetByBot?.[sendBotId] ?? null)
           : null;
+        const command = overrideText === null && !dryRun && dotsAssignmentCommand(text);
+        if (command) {
+          if (atts.length || sendReply) {
+            store.showToast(dotsText(t, 'Remove the attachment or reply to open an assignment draft.',
+              'Чтобы открыть черновик поручения, уберите вложение или цитату.'), 'info');
+            return;
+          }
+          openAssignments(command);
+          return;
+        }
         if (overrideText === null) {
           promptTextRef.current = '';
           setPromptText('');
@@ -1283,6 +1302,20 @@
       },
         transfer?.botId === bot.id ? h(DotsTransfer, { key: bot.id, bot, store, t,
           initial: transfer.text, onClose: () => setTransfer(null) }) : null,
+        assignments?.botId === bot.id ? h(DotsAssignments, { key: 'chat-' + bot.id, store, snap, t, botId: bot.id, chat: {
+          command: assignments.command,
+          onCreated: () => {
+            if (assignments.command && activeBotIdRef.current === bot.id && promptTextRef.current === promptText) {
+              promptTextRef.current = '';
+              setPromptText('');
+            }
+          },
+          onClose: () => {
+            setAssignments(null);
+            const target = assignments.command ? inputRef.current : moreRef.current?.querySelector('button');
+            queueMicrotask(() => target?.focus?.());
+          },
+        } }) : null,
         dragActive
           ? h('div', { className: 'dots-drop-overlay' },
               h(SmallIcon, { kind: 'image', size: 28 }),
@@ -1377,6 +1410,11 @@
                       type: 'button', className: 'dots-menu-item',
                       onClick: () => { setMoreOpen(false); store.openBotProfile(bot.id, 'customize'); },
                     }, h(SmallIcon, { kind: 'wrench', size: 14 }), dotsText(t, 'Bot settings', 'Настройки бота')),
+                    !transfer && !isTransfer(promptText) && h('button', {
+                      type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
+                      disabled: uploadingCount > 0 || dictState.phase !== 'idle',
+                      onClick: () => openAssignments(),
+                    }, h(SmallIcon, { kind: 'clock', size: 14 }), dotsText(t, 'Assignments', 'Поручения')),
                     h('button', {
                       type: 'button', className: 'dots-menu-item', 'aria-haspopup': 'dialog',
                       onClick: () => openTransfer(),

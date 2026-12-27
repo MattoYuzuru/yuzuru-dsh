@@ -167,7 +167,7 @@
           dotsInitiativeDraft(card.draft, mission, tr, t, zone),
           h('div', { className: 'di-row' },
             h('button', { type: 'button', className: 'dots-btn dots-btn-sm', onClick: () => {
-              props.onOpenAssignment?.(card.missionId);
+              if (props.onOpenAssignment?.(card.missionId)) return;
               const row = document.getElementById('dots-assignment-' + card.missionId);
               row?.scrollIntoView?.({ block: 'center' });
               row?.focus?.({ preventScroll: true });

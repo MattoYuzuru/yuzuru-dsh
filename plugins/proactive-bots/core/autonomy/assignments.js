@@ -2,6 +2,7 @@ import { computeStateHash } from '../shared/hash.js';
 import { createMissionId, createRunId } from '../shared/ids.js';
 import { ConflictError, DisposedError, NotFoundError, PolicyDeniedError, ValidationError } from '../shared/errors.js';
 import { requiresLiveSearch } from '../execution/chat-intent.js';
+import { assignmentExcerpt, checkChatAssignment } from './chat-assignment.js';
 import {
   assignmentSpec, assignmentDate, assignmentText, markAssignment, checkpointPrompt, checkpointResult,
 } from './assignment-state.js';
@@ -87,6 +88,8 @@ export function createAssignments(services, overrides = {}) {
     if (!bot || bot.status === 'archived') throw new NotFoundError('Assignment bot unavailable');
     const now = clock();
     const { startAt, cadenceMinutes, ...spec } = assignmentSpec(input, now, redactor);
+    const guidance = assignmentText(input.guidance, 1000, redactor, true);
+    if (!proposal && (input.chatDraft || input.excerpt)) await checkChatAssignment(services, input, spec, guidance);
     const active = !proposal && input.activate === true;
     if (active && bot.status !== 'active') throw new PolicyDeniedError('Assignment requires an active bot');
     return save(markAssignment({
@@ -96,7 +99,7 @@ export function createAssignments(services, overrides = {}) {
       assignment: {
         version: 1, requestHash, source: proposal ? 'proposal' : 'owner', startAt, cadenceMinutes,
         activatedAt: active ? now.toISOString() : null, history: [],
-        guidance: assignmentText(input.guidance, 1000, redactor, true),
+        guidance,
       },
     }, proposal ? 'proposed' : 'created', now), epoch, true);
   }
@@ -322,6 +325,13 @@ export function createAssignments(services, overrides = {}) {
         return { assignments: (await repository.listMissions({ botId })).filter(m => m.assignment) };
       }
       if (method !== 'POST' || !body || typeof body !== 'object') throw new ValidationError('Invalid assignment method');
+      if (body.action === 'excerpt') {
+        const epoch = generation;
+        const excerpt = await assignmentExcerpt(services, body.botId, body);
+        live(epoch);
+        signal?.throwIfAborted?.();
+        return { excerpt };
+      }
       return { mission: body.action === 'create' ? await createOnce(body, generation) : await control(body, generation) };
     },
     async manageMission(args, caller) {

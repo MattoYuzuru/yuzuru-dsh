@@ -142,6 +142,23 @@
       return prepend ? [item, ...list] : [...list, item];
     }
 
+    // A follow frame can arrive before an earlier list/read response. Keep
+    // new and advanced assignments, but honor removals on a fresh snapshot.
+    function dotsMergeMissions(previous, incoming, botId = null, atRequest = previous) {
+      const byId = new Map(previous.map(m => [m.id, m]));
+      const seen = new Set();
+      const result = incoming.filter(m => !botId || m.botId === botId).map(m => {
+        seen.add(m.id);
+        const live = byId.get(m.id);
+        return live?.assignment && live.revision > m.revision ? live : m;
+      });
+      const initial = new Set(atRequest);
+      for (const m of previous) {
+        if ((botId && botId !== m.botId) || (m.assignment && !seen.has(m.id) && !initial.has(m))) result.push(m);
+      }
+      return result;
+    }
+
     // In-memory only. Dots can unmount the entire chat on a visit to Today.
     // Key by message, and compare the exact card including labels, prices and availability.
     class DotsSurfaceDrafts {
@@ -994,7 +1011,7 @@
               activeRunsByBot: nextActiveRuns,
               activeLanesByBot: {},
               approvals: Array.isArray(payload.approvals) ? payload.approvals : prev.approvals,
-              missions: Array.isArray(payload.missions) ? payload.missions : prev.missions,
+              missions: Array.isArray(payload.missions) ? dotsMergeMissions(prev.missions, payload.missions) : prev.missions,
               deliveries: Array.isArray(payload.deliveries) ? payload.deliveries : prev.deliveries,
               ...(payload.settings ? { settings: { ...prev.settings, ...payload.settings } } : {}),
             };
@@ -1028,6 +1045,7 @@
         }
 
         if (type === 'onboarding.reset') {
+          this.generation++;
           this.surfaceDrafts.clear();
           this._activeRunsByBot.clear();
           this._pendingOptimisticByBot.clear();
@@ -1046,6 +1064,7 @@
             chatHistoryLoadedByBot: {},
             pinnedMessageIdByBot: {},
             deliveries: [],
+            missions: [],
             selectedBotId: null,
             activeView: 'bot',
             dotsSettingsSection: null,
@@ -1250,7 +1269,11 @@
         if (type.startsWith('mission.')) {
           const mission = payload.mission ?? payload;
           if (mission?.id) {
-            this.setState(prev => ({ ...prev, missions: upsertById(prev.missions, mission, true) }));
+            this.setState(prev => {
+              const live = prev.missions.find(m => m.id === mission.id);
+              return live?.assignment && live.revision >= mission.revision
+                ? prev : { ...prev, missions: upsertById(prev.missions, mission, true) };
+            });
           }
           return;
         }
@@ -1922,6 +1945,7 @@
 
       async loadAll() {
         const gen = this.generation;
+        const initialMissions = this.state.missions;
         try {
           const [botsRes, templatesRes, approvalsRes, ksRes, missionsRes, routingRes, settingsRes, deliveriesRes] = await Promise.allSettled([
             this.api(API.BOTS),
@@ -1947,7 +1971,7 @@
               : prev.approvals;
             const ks = ksRes.status === 'fulfilled' ? ksRes.value : null;
             const missions = missionsRes.status === 'fulfilled' && Array.isArray(missionsRes.value?.missions)
-              ? missionsRes.value.missions
+              ? dotsMergeMissions(prev.missions, missionsRes.value.missions, null, initialMissions)
               : prev.missions;
             const deliveries = deliveriesRes.status === 'fulfilled' && Array.isArray(deliveriesRes.value?.deliveries)
               ? deliveriesRes.value.deliveries
@@ -2827,14 +2851,14 @@
       }
 
       async loadMissions(botId = null) {
+        const gen = this.generation;
+        const initial = this.state.missions;
         const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
         const data = await this.api(`${API.MISSIONS}${qs}`);
-        if (data?.missions) {
+        if (!this.disposed && gen === this.generation && Array.isArray(data?.missions)) {
           this.setState(prev => ({
             ...prev,
-            missions: botId
-              ? [...data.missions, ...prev.missions.filter(m => m.botId !== botId)]
-              : data.missions,
+            missions: dotsMergeMissions(prev.missions, data.missions, botId, initial),
           }));
         }
         return data?.missions ?? [];
@@ -3073,6 +3097,7 @@
 
       async resetToOnboarding() {
         const data = await this.api(API.ONBOARDING, { method: 'POST', body: { action: 'reset' } });
+        this.generation++;
         this.surfaceDrafts.clear();
         this._activeRunsByBot.clear();
         this._pendingOptimisticByBot.clear();
@@ -3091,6 +3116,7 @@
           chatHistoryLoadedByBot: {},
           pinnedMessageIdByBot: {},
           deliveries: [],
+          missions: [],
           selectedBotId: null,
           activeView: 'bot',
           dotsSettingsSection: null,
